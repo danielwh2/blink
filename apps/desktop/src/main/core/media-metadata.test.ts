@@ -1,5 +1,71 @@
 import { describe, expect, it } from "vitest";
-import { parseFfmpegMetadata } from "./media-metadata";
+import {
+  normalizeNativeKitMetadata,
+  parseFfmpegMetadata,
+} from "./media-metadata";
+
+describe("normalizeNativeKitMetadata", () => {
+  it("normalizes video codec FourCC and dimensions from Blood Native Kit", () => {
+    expect(
+      normalizeNativeKitMetadata(
+        {
+          type: "video",
+          width: 1920,
+          height: 1080,
+          duration: 12.5,
+          fps: 30,
+          codec: "avc1",
+          audioTracks: 1,
+        },
+        "/tmp/motion.mp4",
+      ),
+    ).toEqual({
+      width: 1920,
+      height: 1080,
+      container: "mp4",
+      videoCodec: "h264",
+      audioCodec: "aac",
+    });
+
+    expect(
+      normalizeNativeKitMetadata(
+        {
+          type: "video",
+          width: 1280,
+          height: 720,
+          codec: "hvc1",
+          audioTracks: 0,
+        },
+        "/tmp/clip.mov",
+      ),
+    ).toEqual({
+      width: 1280,
+      height: 720,
+      container: "mov",
+      videoCodec: "hevc",
+      audioCodec: undefined,
+    });
+  });
+
+  it("normalizes image dimensions and container", () => {
+    expect(
+      normalizeNativeKitMetadata(
+        {
+          type: "image",
+          width: 2400,
+          height: 1600,
+          frames: 1,
+          format: "public.png",
+        },
+        "/tmp/shot.png",
+      ),
+    ).toEqual({
+      width: 2400,
+      height: 1600,
+      container: "png",
+    });
+  });
+});
 
 describe("parseFfmpegMetadata", () => {
   it("reads container, codecs, bitrate, and color space", () => {

@@ -3,6 +3,11 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { constants as osConstants, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import log from "electron-log/main.js";
+import {
+  extractVideoFrameWithNativeKit,
+  isNativeKitAvailable,
+  probeMediaWithNativeKit,
+} from "../core/native-kit";
 import { binariesAvailable } from "../core/refresh/binaries";
 import type { FrameFailureMemo } from "./frame-failure-memo";
 import { killProcessTree } from "./process-tree";
@@ -59,9 +64,59 @@ export function embeddingFrameTimestamps(
   return Array.from({ length: count }, (_, index) => index);
 }
 
+async function extractNativeKitFrame(
+  videoPath: string,
+  timeSec: number,
+): Promise<ExtractedFrame | null> {
+  if (!isNativeKitAvailable()) return null;
+  let outputDir: string | null = null;
+  let cleanupCalled = false;
+  const cleanup = async () => {
+    if (cleanupCalled) return;
+    cleanupCalled = true;
+    if (outputDir) {
+      try {
+        await rm(outputDir, { recursive: true, force: true });
+      } catch (error) {
+        log.warn("[pond ffmpeg-frame] tmpdir cleanup failed", outputDir, error);
+      }
+    }
+  };
+  try {
+    outputDir = await mkdtemp(join(tmpdir(), "pond-frame-"));
+    const outPath = join(outputDir, "frame.png");
+    const extracted = await extractVideoFrameWithNativeKit(
+      videoPath,
+      timeSec,
+      outPath,
+    );
+    if (!extracted) {
+      await cleanup();
+      return null;
+    }
+    const info = await stat(extracted.path).catch(() => null);
+    if (!info || info.size === 0) {
+      await cleanup();
+      return null;
+    }
+    return {
+      path: extracted.path,
+      mimeType: "image/png",
+      size: info.size,
+      cleanup,
+    };
+  } catch (error) {
+    log.debug("[pond ffmpeg-frame] native-kit fallback", videoPath, error);
+    await cleanup();
+    return null;
+  }
+}
+
 export async function extractFirstFrame(
   videoPath: string,
 ): Promise<ExtractedFrame | null> {
+  const native = await extractNativeKitFrame(videoPath, 0);
+  if (native) return native;
   return extractJpeg(videoPath, (outPath) =>
     jpegArgv(videoPath, outPath, ["before", "0"]),
   );
@@ -72,6 +127,8 @@ export async function extractFrameAt(
   timeSec: number,
 ): Promise<ExtractedFrame | null> {
   const seek = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+  const native = await extractNativeKitFrame(videoPath, seek);
+  if (native) return native;
   return extractJpeg(videoPath, (outPath) =>
     jpegArgv(videoPath, outPath, ["after", String(seek)]),
   );
@@ -318,6 +375,15 @@ async function extractJpeg(
 }
 
 export async function probeMediaDuration(path: string): Promise<number | null> {
+  const native = await probeMediaWithNativeKit(path);
+  if (
+    native?.type === "video" &&
+    native.duration !== undefined &&
+    Number.isFinite(native.duration) &&
+    native.duration > 0
+  ) {
+    return native.duration;
+  }
   const { ffmpeg } = binariesAvailable();
   return ffmpeg ? (await probeDuration(ffmpeg, path)).durationSec : null;
 }

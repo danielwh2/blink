@@ -1,7 +1,10 @@
 import { execFile } from "node:child_process";
+import { extname } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ImageMetadata } from "./image-metadata";
+import { probeMediaWithNativeKit } from "./native-kit";
+import type { NativeKitMediaProbe } from "./native-kit";
 import { binariesAvailable } from "./refresh/binaries";
 
 const execFileAsync = promisify(execFile);
@@ -41,9 +44,41 @@ export function parseFfmpegMetadata(output: string): ImageMetadata {
   };
 }
 
+export function normalizeNativeKitMetadata(
+  probe: NativeKitMediaProbe,
+  path: string,
+): ImageMetadata {
+  const ext = extname(path).replace(/^\./, "").toLowerCase() || undefined;
+  if (probe.type === "video") {
+    const codec = probe.codec?.trim().toLowerCase();
+    const videoCodec =
+      codec === "avc1"
+        ? "h264"
+        : codec === "hvc1" || codec === "hev1"
+          ? "hevc"
+          : codec || undefined;
+    return {
+      width: probe.width > 0 ? Math.round(probe.width) : undefined,
+      height: probe.height > 0 ? Math.round(probe.height) : undefined,
+      container: ext,
+      videoCodec,
+      audioCodec: (probe.audioTracks ?? 0) > 0 ? "aac" : undefined,
+    };
+  }
+  return {
+    width: probe.width > 0 ? Math.round(probe.width) : undefined,
+    height: probe.height > 0 ? Math.round(probe.height) : undefined,
+    container: ext ?? probe.format?.split(".").at(-1)?.toLowerCase(),
+  };
+}
+
 export async function extractMediaMetadata(
   path: string,
 ): Promise<ImageMetadata> {
+  const nativeProbe = await probeMediaWithNativeKit(path);
+  if (nativeProbe && nativeProbe.width > 0 && nativeProbe.height > 0) {
+    return normalizeNativeKitMetadata(nativeProbe, path);
+  }
   const ffmpeg = binariesAvailable().ffmpeg;
   if (!ffmpeg) return {};
   try {

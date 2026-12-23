@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { renderWebPageWithNativeKit } from "../native-kit";
 import { NAV_TIMEOUT_MS } from "./harvest-window/constants";
 import { navigateWithTimeout } from "./harvest-window/navigation";
 import { leaseWindow } from "./harvest-window/pool";
@@ -18,6 +19,14 @@ export async function renderPageHtml(
   url: string,
   signal?: AbortSignal,
 ): Promise<RenderPageResult> {
+  const native = await renderWebPageWithNativeKit(url, {
+    signal,
+    settleMs: RENDER_SETTLE_MS,
+    timeoutMs: NAV_TIMEOUT_MS,
+  });
+  if (native.ok) return native;
+  if (signal?.aborted) return { ok: false, reason: "navigation" };
+
   const lease = await leaseWindow("web", { signal, mediaMode: "minimal" });
   try {
     const webContents = lease.win.webContents;

@@ -7,6 +7,10 @@ import { resolvePondSavePath } from "../ipc/helpers";
 import { VIDEO_CACHE_DIR } from "../lib/library-format";
 import { killProcessTree, trackChildProcess } from "../lib/process-tree";
 import { libraryRoot } from "../paths";
+import {
+  isNativeKitAvailable,
+  transcodeVideoProxyWithNativeKit,
+} from "./native-kit";
 import { binariesAvailable } from "./refresh/binaries";
 
 export const VIDEO_CACHE_HOST = "_video_cache";
@@ -59,7 +63,7 @@ export async function ensureVideoPreviewProxy(
   const resolved = resolvePondSavePath(src);
   if (!resolved) return { ok: false, error: "The video file is unavailable." };
   const ffmpeg = binariesAvailable().ffmpeg;
-  if (!ffmpeg) {
+  if (!ffmpeg && !isNativeKitAvailable()) {
     return {
       ok: false,
       error: "FFmpeg is unavailable, so Pond could not prepare this video.",
@@ -115,18 +119,30 @@ export async function ensureVideoPreviewProxy(
 async function createVideoPreviewProxy(input: {
   cacheRoot: string;
   destination: string;
-  ffmpeg: string;
+  ffmpeg: string | null;
   source: string;
 }): Promise<string> {
   await mkdir(input.cacheRoot, { recursive: true });
   const temporary = join(input.cacheRoot, `.video-preview-${randomUUID()}.mp4`);
   try {
-    await runFfmpeg(
-      input.ffmpeg,
-      buildVideoPreviewArguments(input.source, temporary),
+    const native = await transcodeVideoProxyWithNativeKit(
+      input.source,
+      temporary,
     );
+    if (!native) {
+      if (!input.ffmpeg) {
+        throw new Error(
+          "Native hardware transcode failed and FFmpeg is unavailable.",
+        );
+      }
+      await runFfmpeg(
+        input.ffmpeg,
+        buildVideoPreviewArguments(input.source, temporary),
+      );
+    }
     const output = await stat(temporary);
-    if (output.size === 0) throw new Error("FFmpeg wrote an empty preview.");
+    if (output.size === 0)
+      throw new Error("Preview encoder wrote an empty file.");
     await rename(temporary, input.destination);
     return input.destination;
   } finally {

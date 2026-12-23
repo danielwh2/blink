@@ -4,6 +4,7 @@ import { app, utilityProcess } from "electron";
 import log from "electron-log/main.js";
 import { ulid } from "ulid";
 import { resolveMainOut } from "../../lib/resolve-preload";
+import { NATIVE_KIT_PATH_ENV, resolveNativeKitPath } from "../native-kit";
 import {
   binariesAvailable,
   FFMPEG_PATH_ENV,
@@ -24,9 +25,11 @@ const dependencies: QueueWorkerHostDependencies = {
       throw new Error("Queue workers require Electron to be ready.");
     }
     const { ffmpeg, ffprobe } = binariesAvailable();
+    const nativeKit = resolveNativeKitPath();
     const env = { ...process.env };
     if (ffmpeg) env[FFMPEG_PATH_ENV] = ffmpeg;
     if (ffprobe) env[FFPROBE_PATH_ENV] = ffprobe;
+    if (nativeKit) env[NATIVE_KIT_PATH_ENV] = nativeKit;
     const child = utilityProcess.fork(resolveMainOut("queue-worker.js"), [], {
       serviceName: "Pond Queue Worker",
       stdio: ["ignore", "ignore", "pipe"],

@@ -24,6 +24,7 @@ import {
 } from "./core/global-shortcuts";
 import { syncLibraryRootMetadata } from "./core/library-ops";
 import { stopLibraryTransfers } from "./core/library-transfers";
+import { disposeNativeKit } from "./core/native-kit";
 import { startNoteLockSession } from "./core/note-lock/auto-lock";
 import { sweepLockedNotes } from "./core/note-lock/lock-note";
 import { flushGovernor } from "./core/pipeline/rate-governor";
@@ -333,6 +334,7 @@ export async function stopBackgroundServices(
   disposeQueueWorkerHost();
   disposePostRenderHost();
   disposeVisionOcr();
+  disposeNativeKit();
   killTrackedProcessTrees();
   closePreviewWindows();
   closeCombineImagesWindow();
