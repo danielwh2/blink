@@ -210,7 +210,7 @@ export const appMenu = {
   trayWaitingStatus: { other: "저장 대기 중 {count}개" },
   traySavingStatus: { other: "{count}개 저장 중" },
   traySavingProgressStatus: "{total}개 중 {inflight}개 저장 중",
-  trayVersionStatus: "Pond v{version}",
+  trayVersionStatus: "Blink v{version}",
   trayAutoImportLabel: "자동 가져오기",
   trayNavigateLabel: "이동",
   traySearchLabel: "검색",

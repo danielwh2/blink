@@ -38,9 +38,9 @@ export function isPathInside(
   );
 }
 
-export function readLibraryPointer(): string | null {
+export function readLibraryPointerFrom(file: string): string | null {
   try {
-    const raw = readFileSync(pointerPath(), "utf8");
+    const raw = readFileSync(file, "utf8");
     const parsed = StoredPointerSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return null;
     const candidate = parsed.data.path;
@@ -50,6 +50,10 @@ export function readLibraryPointer(): string | null {
   } catch {
     return null;
   }
+}
+
+export function readLibraryPointer(): string | null {
+  return readLibraryPointerFrom(pointerPath());
 }
 
 export function writeLibraryPointer(absPath: string): void {

@@ -1,38 +1,48 @@
-# Blink
+<p align="center">
+  <img src=".github/assets/blink-icon.png" width="96" height="96" alt="Blink icon" />
+</p>
 
-Blink is a fast, local-first desktop app for saving and searching visual inspiration, bookmarks, posts, images, videos, and web pages from X, Pinterest, Instagram, Reddit, YouTube, Are.na, and [more](https://github.com/raphaelsalaja/pond/wiki/Supported-Sources).
+<h1 align="center">Blink</h1>
 
-Built on [Pond](https://github.com/raphaelsalaja/pond) by [Raphael Salaja](https://github.com/raphaelsalaja). Stock Pond `2.12.5` is a great product, but it sat at 4.22 GB of physical memory on my M4 Pro and got the laptop hot during X bookmark syncs. Blink starts from Pond's architecture and interface, then focuses on lower macOS memory, cooler background syncs, native Apple Silicon OCR, and faster AI search.
+<p align="center">
+  A quiet, fast local archive for everything you save across X, Pinterest, Instagram, YouTube, and the web.
+</p>
 
-![The Library view](.github/assets/library.webp)
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-1f2126?style=flat-square" alt="macOS Apple Silicon" />
+  <img src="https://img.shields.io/badge/local--first-SQLite-2c2f36?style=flat-square" alt="Local-first SQLite" />
+  <img src="https://img.shields.io/badge/built%20on-Pond-2c2f36?style=flat-square" alt="Built on Pond" />
+  <img src="https://img.shields.io/badge/license-MIT-2c2f36?style=flat-square" alt="MIT License" />
+</p>
 
-## What Blink improves
+## Why Blink exists
 
-- **Native macOS Vision OCR.** Bundled a Swift helper (`apps/desktop/vision-ocr/main.swift`) that runs `VNRecognizeTextRequest` on the Apple Neural Engine instead of loading Florence-2 into Chromium WebGPU. It exits to 0 MB after 2 minutes idle and falls back to Florence-2 on non-macOS systems.
-- **Native text embeddings in Main.** Background text enrichment uses Main's existing `onnxruntime-node` `EmbeddingGemma-2` session instead of loading a second copy inside a Chromium WebGPU worker.
-- **Smaller enrichment footprint.** Embedding loads stay text-only until media work needs vision or audio, model families dispose before switching, workers recycle every 32 runs, and enrichment images decode from 1024 px cached thumbnails instead of full-resolution originals.
-- **Cooler background sync and Chromium windows.** Hidden harvest windows block unneeded subresources (video streams, webfonts, pings, and timeline images on list/API walks) while keeping scripts, CSS, API calls, and card screenshots intact. Active syncs and downloads pause enrichment, hidden browser concurrency caps at 2 (1 when macOS warms up), and background ingest scales down with macOS thermal state.
-- **Faster, cleaner search.** Keyword search uses weighted FTS5 BM25 (prioritizing titles, tags, authors, and notes over URLs or OCR). Hybrid retrieval probes `sqlite-vec`'s B-tree rowids index, drops orthogonal vector noise when lexical hits match, caches query embeddings in a 64-entry LRU, and skips redundant scope queries.
-- **Native thread and priority caps.** Capped `sharp`, `ffmpeg`, and `onnxruntime-node` thread pools, capped offscreen card rendering at 15 fps, lowered OS priority on `ffmpeg`, `yt-dlp`, and OCR child processes, and coalesced UI refetch bursts during sync.
+First, full credit to [Raphael Salaja](https://github.com/raphaelsalaja). [Pond](https://github.com/raphaelsalaja/pond) is one of the best pieces of software I have used in years. The interface and local-first architecture are all his work, along with the native X sync that got me hooked in the first place. If you like what you see here, go check out upstream Pond and [support his work](https://github.com/sponsors/raphaelsalaja).
 
-## Measured results (Apple M4 Pro, 24 GB RAM)
+I forked Pond for one simple reason. While syncing my X bookmarks on an M4 Pro, the app sat at 4.2 GB of RAM and my laptop started running hot. I liked it too much to stop using it, so I wanted to see how quiet and fast I could make it on Apple Silicon without breaking what already works.
 
-| Metric | Stock Pond `2.12.5` | Blink (`2.12.6-perf.2`) | Change |
-| --- | ---: | ---: | ---: |
-| Live total physical memory | 4,318 MB (4.22 GB) | 1,365 MB (1.33 GB) | 3.16x less (-2.95 GB) |
-| GPU process memory | 2,180 MB | 533 MB (1.5% steady CPU) | 4.09x less |
-| UI Renderer memory | 1,543 MB | 640 MB (8.7% steady CPU) | 2.41x less |
-| Keyword search (10k saves, rare/medium/dense) | 3.01 / 3.14 / 4.04 ms | 0.03 / 0.20 / 1.27 ms | 94x / 16x / 3.2x faster |
-| Scoped hybrid search (10k saves, `vec0` vs rowids) | 16.46 ms p50 | 7.99 ms p50 | 2.06x faster |
-| Enrichment image decode (4K PNG vs 1024 px WebP) | 9.44 ms, 31.6 MB heap | 4.78 ms, 2.3 MB heap | 2.0x faster, 14x less heap |
-| Sync UI reload storm (20 s stream) | 166 page / 111 count reloads | 26 / 26 reloads | 6.4x / 4.3x fewer |
-| Native Vision OCR (warm, 1600x900) | Florence-2 in WebGPU | 63.9 ms p50 (0 MB WebGPU) | Offloaded to ANE |
+![Blink library view](.github/assets/library.webp)
 
-Live stock memory was captured during an active X bookmark backfill; the Blink capture ran post-launch with background hydration settled. All search, decode, OCR, and reload-storm numbers come from controlled A/B runs on the same machine.
+## What changed so far
 
-## Build locally
+Physical memory dropped from **4.22 GB to 1.33 GB** on my M4 Pro, and background syncs stay cool.
 
-Requires Node.js 24 and pnpm (plus Xcode Command Line Tools on macOS to compile `pond-vision-ocr`).
+- Moved OCR off Chromium WebGPU onto Apple Vision and the Neural Engine (64 ms warm, 0 MB when idle).
+- Reused Main's ONNX runtime for text embeddings instead of loading a second model inside a Chromium worker.
+- Trimmed hidden Chromium sync windows, capped native thread pools, and paused heavy indexing while a sync runs.
+- Tightened keyword and hybrid vector search (`sqlite-vec` + weighted FTS5). On a 10k-save library, common keyword lookups dropped from ~3 ms to under 0.2 ms, and scoped hybrid search runs twice as fast.
+
+## What I want to build next
+
+Blink is my own playground on top of Pond's foundation. Here is where I want to take it:
+
+- Faster, sharper AI search across everything I save, with clean hooks so my coding and design agents can query my bookmarks directly.
+- Even lighter syncing across X, Pinterest, and web saves so the laptop never warms up.
+- Small product and visual touches of my own, starting with Blink's icon and macOS app bundle.
+
+## Run it locally
+
+Needs Node.js 24, pnpm, and Xcode Command Line Tools on macOS.
 
 ```bash
 pnpm install
@@ -40,17 +50,6 @@ pnpm --filter @pond/desktop build:vision-ocr
 pnpm dev
 ```
 
-To package an Apple Silicon `.app` locally:
+## Credits
 
-```bash
-pnpm --filter @pond/desktop build
-pnpm --filter @pond/desktop exec electron-builder --mac --arm64 --dir --publish never
-```
-
-## Credits and upstream
-
-Blink is built directly on [Pond](https://github.com/raphaelsalaja/pond), created by [Raphael Salaja](https://github.com/raphaelsalaja). The original design, features, local-first storage format, and browser extension come from his work.
-
-If you like this app, check out upstream Pond's [Wiki](https://github.com/raphaelsalaja/pond/wiki), [Responsible Use](https://pond.raphaelsalaja.com/responsible-use), official releases, and consider supporting Raphael on [GitHub Sponsors](https://github.com/sponsors/raphaelsalaja) or [Buy Me a Coffee](https://buymeacoffee.com/raphaelsalaja).
-
-Started as a standalone project by [Daniel White](https://danielwhite.uk). Licensed under [MIT](LICENSE).
+Built on [Pond](https://github.com/raphaelsalaja/pond) by [Raphael Salaja](https://github.com/raphaelsalaja) ([GitHub Sponsors](https://github.com/sponsors/raphaelsalaja) / [Buy Me a Coffee](https://buymeacoffee.com/raphaelsalaja)). Maintained as a standalone fork by [Daniel White](https://danielwhite.uk) under the [MIT license](LICENSE).

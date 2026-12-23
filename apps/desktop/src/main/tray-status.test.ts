@@ -81,7 +81,7 @@ describe("traySavingLabel", () => {
 describe("buildTrayTemplate", () => {
   it("keeps the library count while a queue is saving", () => {
     expect(trayHeaderLabel(library)).toBe("Pond · 1200 saves");
-    expect(trayVersionLabel("0.0.1")).toBe("Pond v0.0.1");
+    expect(trayVersionLabel("0.0.1")).toBe("Blink v0.0.1");
   });
 
   it("groups secondary actions into task-based submenus", () => {
@@ -105,7 +105,7 @@ describe("buildTrayTemplate", () => {
       "Library",
       "Navigate",
       "Quit",
-      "Pond v0.0.1",
+      "Blink v0.0.1",
     ]);
     expect(labelsOf(findByLabel(template, "New")?.submenu ?? [])).toEqual([
       "New Folder",
@@ -213,7 +213,7 @@ describe("tray menu in Simplified Chinese", () => {
       "资源库",
       "导航",
       "退出",
-      "Pond v0.0.1",
+      "Blink v0.0.1",
     ]);
     expect(labelsOf(findByLabel(template, "导航")?.submenu ?? [])).toEqual(
       expect.arrayContaining(["收件箱", "无标签", "设置"]),
@@ -246,7 +246,7 @@ describe("tray menu in Korean", () => {
       "라이브러리",
       "이동",
       "종료",
-      "Pond v0.0.1",
+      "Blink v0.0.1",
     ]);
     expect(labelsOf(findByLabel(template, "이동")?.submenu ?? [])).toEqual(
       expect.arrayContaining(["수신함", "태그 없음", "설정"]),

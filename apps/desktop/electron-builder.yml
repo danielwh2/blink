@@ -1,6 +1,6 @@
-appId: so.pond.desktop
-productName: Pond
-copyright: "Copyright © 2026 Raphael Salaja"
+appId: uk.danielwhite.blink
+productName: Blink
+copyright: "Copyright © 2026 Daniel White · Built on Pond by Raphael Salaja"
 asar: true
 # Native .node binaries (better-sqlite3) can't live inside the asar
 # archive or dlopen() can't find them.
@@ -160,9 +160,6 @@ mac:
     # before an unsandboxed app may create the Safari socket in it.
     - from: resources/SafariExtension/app-group.node
       to: app-group.node
-    # Compiled from the Aqua tint's icon.icon by prepare-app-icon when actool 27+ is available.
-    - from: build/Assets.car
-      to: Assets.car
   # App extensions: the Safari App Extension (scripts/build-safari-extension.mjs) and
   # the Share extension (scripts/build-share-extension.mjs). Safari cannot launch an
   # external native-messaging host, so its handler ships inside the app bundle; macOS
@@ -177,13 +174,7 @@ mac:
       to: PlugIns/Pond Finder Action.appex
     - from: resources/QuickLook/Pond Quick Look.appex
       to: PlugIns/Pond Quick Look.appex
-    # Built by scripts/build-dock-tile.mjs; the Dock draws Pond's tile with it while Pond is not running.
-    - from: resources/DockTile/PondDockTile.docktileplugin
-      to: PlugIns/PondDockTile.docktileplugin
   extendInfo:
-    # Names the app icon in Assets.car; macOS before 26 falls back to icon.icns.
-    CFBundleIconName: icon
-    NSDockTilePlugIn: PondDockTile.docktileplugin
     CFBundleDocumentTypes:
       # Lets the Dock icon accept any file or folder as an import. Alternate
       # rank keeps Pond from becoming the default app for those files.

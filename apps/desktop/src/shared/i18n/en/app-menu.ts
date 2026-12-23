@@ -220,7 +220,7 @@ export const appMenu = {
     other: "Saving {count} items",
   },
   traySavingProgressStatus: "Saving {inflight} of {total} items",
-  trayVersionStatus: "Pond v{version}",
+  trayVersionStatus: "Blink v{version}",
   trayAutoImportLabel: "Auto Import",
   trayNavigateLabel: "Navigate",
   traySearchLabel: "Search",

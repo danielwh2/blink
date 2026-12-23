@@ -62,7 +62,7 @@ const APP_ICON_ORDER = [
 
 const APP_ICON_TINT = new Map<string, string>(
   Object.entries({
-    aqua: "#59a6fc",
+    aqua: "#1f2126",
     maraschino: "#f46950",
     tangerine: "#f7ab51",
     blueberry: "#435dfc",

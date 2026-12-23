@@ -210,7 +210,7 @@ export const appMenu = {
   trayWaitingStatus: { other: "等待保存 {count} 项" },
   traySavingStatus: { other: "正在保存 {count} 项" },
   traySavingProgressStatus: "{total} 项中正在保存 {inflight} 项",
-  trayVersionStatus: "Pond v{version}",
+  trayVersionStatus: "Blink v{version}",
   trayAutoImportLabel: "自动导入",
   trayNavigateLabel: "导航",
   traySearchLabel: "搜索",

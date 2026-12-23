@@ -50,7 +50,7 @@ function createTray(opts: TrayOptions): TraySurface<TrayContents> {
     log.error("[pond tray] failed to create tray", error);
     throw error;
   }
-  tray.setToolTip("Pond");
+  tray.setToolTip("Blink");
   markStartup("tray-shown");
   log.info("[pond tray] created");
   /** Only the macOS template icon carries the running-Saves dot. */

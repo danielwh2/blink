@@ -167,6 +167,7 @@ async function buildLibraryWindow(): Promise<BrowserWindow> {
   const material = windowMaterial(prefs);
 
   const options: BrowserWindowConstructorOptions = {
+    title: "Blink",
     width: restored?.width ?? 1280,
     height: restored?.height ?? 800,
     x: restored?.x,

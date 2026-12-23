@@ -1,10 +1,10 @@
 {
   "name": "@pond/desktop",
-  "productName": "Pond",
-  "version": "2.12.6-perf.2",
+  "productName": "Blink",
+  "version": "2.12.6-blink.1",
   "private": true,
   "type": "module",
-  "description": "Pond desktop app: local-first archive with a menu-bar tray, local SQLite index and filesystem library.",
+  "description": "Blink desktop app: local-first inspiration archive on Apple Silicon, built on Pond by Raphael Salaja.",
   "license": "MIT",
   "author": {
     "name": "Raphael Salaja",

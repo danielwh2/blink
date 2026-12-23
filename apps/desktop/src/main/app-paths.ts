@@ -14,7 +14,7 @@ export function sandboxAppPaths(sandbox: string) {
   } as const;
 }
 
-/** Electron's default locations for an app named Pond, for processes without Electron's `app`. */
+/** Electron's default locations for an app named Blink, for processes without Electron's `app`. */
 export function defaultAppPath(
   name: AppPathName,
   platform: NodeJS.Platform,
@@ -24,14 +24,14 @@ export function defaultAppPath(
   if (name === "home") return home;
   if (platform === "darwin") {
     return name === "userData"
-      ? join(home, "Library", "Application Support", "Pond")
-      : join(home, "Library", "Logs", "Pond");
+      ? join(home, "Library", "Application Support", "Blink")
+      : join(home, "Library", "Logs", "Blink");
   }
   const appData =
     platform === "win32"
       ? (env.APPDATA ?? join(home, "AppData", "Roaming"))
       : (env.XDG_CONFIG_HOME ?? join(home, ".config"));
-  const userData = join(appData, "Pond");
+  const userData = join(appData, "Blink");
   return name === "userData" ? userData : join(userData, "logs");
 }
 

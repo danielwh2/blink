@@ -35,7 +35,7 @@ async function verify(
   if (platform === "linux") verifySharpLinuxRuntime(resourcesDir, arch);
   if (platform === "win32") verifySharpWindowsRuntime(resourcesDir, arch);
   if (platform === "win32" || platform === "linux") assertAppIcon(context);
-  if (platform === "darwin") assertIconCatalog(resourcesDir);
+  if (platform === "darwin") assertMacAppIcon(resourcesDir);
   if (platform === "darwin") {
     assertPostRenderer(resourcesDir);
     // It reads Arial, Hiragino and Apple Color Emoji from the running Mac.
@@ -161,17 +161,19 @@ function assertAppIcon(context) {
   }
 }
 
-/** Without the catalog, macOS 26+ draws icon.icns and the icon ignores Dark, Clear, and Tinted styles. */
-function assertIconCatalog(resourcesDir) {
+/** Accepts either an Icon Composer catalog (Assets.car) or a compiled macOS icon (icon.icns). */
+function assertMacAppIcon(resourcesDir) {
   const catalog = nodePath.join(resourcesDir, "Assets.car");
-  if (!existsSync(catalog)) {
+  const icns = nodePath.join(resourcesDir, "icon.icns");
+  const target = existsSync(catalog) ? catalog : existsSync(icns) ? icns : null;
+  if (!target) {
     throw new Error(
-      `[pond verify] missing ${catalog}. ` +
-        "Run prepare-app-icon with Xcode 27 or later so actool can compile icon.icon.",
+      `[pond verify] missing ${catalog} and ${icns}. ` +
+        "Run prepare-app-icon before packaging.",
     );
   }
-  if (statSync(catalog).size === 0) {
-    throw new Error(`[pond verify] ${catalog} is empty.`);
+  if (statSync(target).size === 0) {
+    throw new Error(`[pond verify] ${target} is empty.`);
   }
 }
 

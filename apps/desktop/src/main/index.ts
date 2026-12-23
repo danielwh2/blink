@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { flushCompileCache } from "node:module";
-import { resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { app, ipcMain, session } from "electron";
 import log from "electron-log/main.js";
 import { DEFAULT_APP_ICON } from "../shared/app-icons";
@@ -34,7 +34,11 @@ import { broadcast } from "./lib/broadcast";
 import { applyChromiumMemoryLimits } from "./lib/chromium-memory";
 import { armExitWatchdog } from "./lib/exit-watchdog";
 import { LibraryMetadataError } from "./lib/library-id";
-import { readLibraryPointer } from "./lib/library-pointer";
+import {
+  readLibraryPointer,
+  readLibraryPointerFrom,
+  writeLibraryPointer,
+} from "./lib/library-pointer";
 import { disableMenuActionImages } from "./lib/menu-action-images";
 import { openAppInstance } from "./lib/open-app-instance";
 import { RELAUNCH_ARG } from "./lib/relaunch";
@@ -92,7 +96,7 @@ handOffMcpToLauncher();
 markStartup("modules-loaded");
 
 /** Force app.name before any menu/dock work; dev falls back to "Electron" otherwise. */
-app.setName("Pond");
+app.setName("Blink");
 disableMenuActionImages();
 applyChromiumMemoryLimits(app.commandLine);
 
@@ -106,13 +110,14 @@ if (process.env.POND_SANDBOX) {
 }
 if (process.platform === "darwin") {
   app.setAboutPanelOptions({
-    applicationName: "Pond",
+    applicationName: "Blink",
     applicationVersion: app.getVersion(),
-    copyright: "Copyright © 2026 Raphael Salaja",
+    copyright:
+      "Copyright © 2026 Daniel White · Built on Pond by Raphael Salaja",
   });
 }
 
-if (process.platform === "win32") app.setAppUserModelId("so.pond.desktop");
+if (process.platform === "win32") app.setAppUserModelId("uk.danielwhite.blink");
 
 const logFile = resolveLogFile(app);
 if (logFile) log.transports.file.resolvePathFn = () => logFile;
@@ -475,8 +480,33 @@ async function showLaunchTray(): Promise<void> {
   if (!getMainWindow()) logStartupTiming();
 }
 
+/** On first launch of Blink, reuse an existing Pond library pointer if present. */
+function seedLegacyPondLibraryPointer(): void {
+  if (process.env.POND_SANDBOX || readLibraryPointer()) return;
+  const legacyDir =
+    process.platform === "darwin"
+      ? join(app.getPath("home"), "Library", "Application Support", "Pond")
+      : process.platform === "win32"
+        ? join(
+            process.env.APPDATA ??
+              join(app.getPath("home"), "AppData", "Roaming"),
+            "Pond",
+          )
+        : join(
+            process.env.XDG_CONFIG_HOME ?? join(app.getPath("home"), ".config"),
+            "Pond",
+          );
+  const legacyPath = readLibraryPointerFrom(
+    join(legacyDir, "library-location.json"),
+  );
+  if (legacyPath && existsSync(legacyPath)) {
+    writeLibraryPointer(legacyPath);
+  }
+}
+
 async function openActiveLibrary(): Promise<PondPaths | null> {
   try {
+    seedLegacyPondLibraryPointer();
     const pointer = readLibraryPointer();
     if (pointer && !existsSync(pointer)) {
       log.warn("[pond] Library is missing", pointer);

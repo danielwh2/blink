@@ -254,6 +254,9 @@ async function writeMacRuntime(resourcesDirectory, arch, options = {}) {
       options.catalog ?? "binary",
     );
   }
+  if (options.icns !== undefined && options.icns !== false) {
+    await writeFile(path.join(resourcesDirectory, "icon.icns"), options.icns);
+  }
 }
 
 const RENDER_FONTS = [
@@ -295,7 +298,24 @@ for (const arch of ["arm64", "x64"]) {
     });
   });
 
-  void test(`rejects a macOS ${arch} package without the Icon Composer catalog`, async () => {
+  void test(`accepts a macOS ${arch} package with icon.icns when Assets.car is absent`, async () => {
+    await withTemporaryDirectory(async (appOutDir) => {
+      const resources = path.join(
+        appOutDir,
+        "Pond.app",
+        "Contents",
+        "Resources",
+      );
+      await writeMacRuntime(resources, arch, {
+        catalog: false,
+        icns: "binary",
+      });
+
+      await verify(buildContext(appOutDir, "darwin", arch));
+    });
+  });
+
+  void test(`rejects a macOS ${arch} package without Assets.car or icon.icns`, async () => {
     await withTemporaryDirectory(async (appOutDir) => {
       const resources = path.join(
         appOutDir,
@@ -307,7 +327,7 @@ for (const arch of ["arm64", "x64"]) {
 
       await assert.rejects(
         verify(buildContext(appOutDir, "darwin", arch)),
-        /missing .*Assets\.car/,
+        /missing .*Assets\.car and .*icon\.icns/,
       );
     });
   });
@@ -321,6 +341,18 @@ void test("rejects a macOS package with an empty Icon Composer catalog", async (
     await assert.rejects(
       verify(buildContext(appOutDir, "darwin", "arm64")),
       /Assets\.car is empty/,
+    );
+  });
+});
+
+void test("rejects a macOS package with an empty icon.icns", async () => {
+  await withTemporaryDirectory(async (appOutDir) => {
+    const resources = path.join(appOutDir, "Pond.app", "Contents", "Resources");
+    await writeMacRuntime(resources, "arm64", { catalog: false, icns: "" });
+
+    await assert.rejects(
+      verify(buildContext(appOutDir, "darwin", "arm64")),
+      /icon\.icns is empty/,
     );
   });
 });
