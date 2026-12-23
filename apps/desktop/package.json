@@ -10,13 +10,13 @@
     "name": "Raphael Salaja",
     "url": "https://github.com/raphaelsalaja"
   },
-  "homepage": "https://github.com/raphaelsalaja/pond#readme",
+  "homepage": "https://github.com/danielwh2/blink#readme",
   "bugs": {
-    "url": "https://github.com/raphaelsalaja/pond/issues"
+    "url": "https://github.com/danielwh2/blink/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/raphaelsalaja/pond.git",
+    "url": "git+https://github.com/danielwh2/blink.git",
     "directory": "apps/desktop"
   },
   "main": "./out/main/index.js",

@@ -107,8 +107,8 @@ npmRebuild: false
 
 publish:
   provider: github
-  owner: raphaelsalaja
-  repo: pond
+  owner: danielwh2
+  repo: blink
   # The release workflow uploads to its own draft by id and packages with
   # --publish never. Should a build publish anyway, it stays a draft that
   # the publish job's single-release check catches.
