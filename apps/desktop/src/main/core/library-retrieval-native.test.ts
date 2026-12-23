@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { embeddingDimensions } from "../../shared/embeddings";
 import { eventTables, libraryTables } from "../database/tables";
 import { initializePondSchema } from "../db";
+import { searchSavesFts } from "../ipc/queries/saves-read";
 import { retrieveLibraryWithDb } from "./library-retrieval";
 import type {
   LibraryRetrievalInput,
@@ -224,6 +225,90 @@ describe.skipIf(!nativeAvailable())("native scoped retrieval adapter", () => {
             query.includes('not in (select save_id from "save_text_vec")'),
           ),
       ).toBe(true);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("ranks title and tag matches ahead of long body and URL matches via weighted BM25", async () => {
+    const sqlite = new Database(":memory:");
+    try {
+      expect(initializePondSchema(sqlite)).toBe(true);
+      const db = Object.assign(
+        drizzle(sqlite, { schema: { ...libraryTables, ...eventTables } }),
+        { $raw: sqlite },
+      );
+      const insert = sqlite.prepare(
+        "insert into saves(id,source,source_id,url,title,description,tags,saved_at,status) values (?,'web',?,?,?,?,?,?,'complete')",
+      );
+      insert.run(
+        "url-only",
+        "url-only",
+        "https://example.com/blog/brutalist",
+        "Weekly design notes",
+        "Assorted links from the week",
+        "[]",
+        300,
+      );
+      insert.run(
+        "tag-hit",
+        "tag-hit",
+        "https://example.com/archive/2",
+        "Poster collection",
+        "Swiss typography specimens",
+        '["brutalist"]',
+        200,
+      );
+      insert.run(
+        "title-hit",
+        "title-hit",
+        "https://example.com/archive/1",
+        "Brutalist posters",
+        "Monochrome print work",
+        "[]",
+        100,
+      );
+
+      const { hits } = await retrieveLibraryWithDb(db, {
+        query: "brutalist",
+        limit: 10,
+      });
+      expect(hits.map((hit) => hit.id)).toEqual([
+        "title-hit",
+        "tag-hit",
+        "url-only",
+      ]);
+
+      sqlite.exec("insert into folders(id,name) values ('f1','Brutalist')");
+      insert.run(
+        "folder-hit",
+        "folder-hit",
+        "https://example.com/archive/3",
+        "Untitled scan",
+        "No keywords here",
+        "[]",
+        400,
+      );
+      sqlite.exec(
+        "insert into save_folders(save_id,folder_id) values ('folder-hit','f1')",
+      );
+
+      const fts = searchSavesFts(db, { q: "brutalist", limit: 10 });
+      expect(fts.ids).toEqual([
+        "title-hit",
+        "tag-hit",
+        "url-only",
+        "folder-hit",
+      ]);
+      expect(fts.scores["title-hit"]).toBeGreaterThan(
+        fts.scores["tag-hit"] ?? 0,
+      );
+      expect(fts.scores["tag-hit"]).toBeGreaterThan(
+        fts.scores["url-only"] ?? 0,
+      );
+      expect(fts.scores["url-only"]).toBeGreaterThan(
+        fts.scores["folder-hit"] ?? 0,
+      );
     } finally {
       sqlite.close();
     }

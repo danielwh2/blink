@@ -84,6 +84,11 @@ it("pauses inference under memory pressure and resumes when pressure clears", ()
   );
 });
 
+it("pauses inference while active sync/ingest tasks are running", () => {
+  expect(enrichmentSuspended(pace({ ingestBusy: true }), now)).toBe(true);
+  expect(enrichmentSuspended(pace({ ingestBusy: false }), now)).toBe(false);
+});
+
 it("caps the rest between runs so a long inference still yields the CPU", () => {
   expect(enrichmentRestMs(100, 1)).toBe(400);
   expect(enrichmentRestMs(2000, 1)).toBe(1000);

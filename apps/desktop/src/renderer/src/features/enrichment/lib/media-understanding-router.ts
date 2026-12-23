@@ -2,6 +2,7 @@ import type { Prefs } from "@pond/schema/db";
 import type {
   MediaUnderstandInput,
   MediaUnderstandResult,
+  NativeOcrResult,
 } from "@shared/query-contracts-system";
 import { florenceModelVersion, runFlorence } from "./florence";
 import { loadImage } from "./image";
@@ -16,8 +17,9 @@ type MediaUnderstandingRouterDependencies = {
   ) => Promise<string>;
   understandMedia: (
     saveId: string,
-    task: MediaUnderstandingTask,
+    task: MediaUnderstandInput["task"],
   ) => Promise<MediaUnderstandResult>;
+  nativeOcr: (saveId: string, imageUrl: string) => Promise<NativeOcrResult>;
 };
 
 type MediaUnderstandingRunInput = {
@@ -53,6 +55,12 @@ const defaultDependencies: MediaUnderstandingRouterDependencies = {
   understandMedia(saveId, task) {
     return window.pond.query("saves.understandMedia", { saveId, task });
   },
+  async nativeOcr(saveId, imageUrl) {
+    if (!("window" in globalThis) || !("pond" in window)) {
+      return { ok: false, reason: "unavailable" };
+    }
+    return window.pond.query("saves.nativeOcr", { saveId, imageUrl });
+  },
 };
 
 function gemmaModelVersion(
@@ -78,6 +86,11 @@ const UNREADABLE_MEDIA = new Set<
   "out_of_range",
 ]);
 
+/** Native OCR reports these when the Save has no readable local file, so falling back to Florence would only repeat the failure. */
+const NATIVE_OCR_TERMINAL_MISSING = new Set<
+  Extract<NativeOcrResult, { ok: false }>["reason"]
+>(["not_found", "no_files", "out_of_range", "missing", "auxiliary_file"]);
+
 export function createMediaUnderstandingRouter(
   dependencies: Partial<MediaUnderstandingRouterDependencies> = {},
 ) {
@@ -95,6 +108,21 @@ export function createMediaUnderstandingRouter(
   async function runFlorencePrimary(
     input: MediaUnderstandingRunInput,
   ): Promise<MediaUnderstandingText> {
+    if (input.task === "ocr") {
+      const native = await resolved
+        .nativeOcr(input.saveId, input.imageUrl)
+        .catch(() => ({ ok: false as const, reason: "failed" as const }));
+      if (native.ok) {
+        /** Keep the active on-device OCR model stamp so existing Florence-stamped saves are not re-OCR'd in bulk on upgrade. */
+        return {
+          text: native.text,
+          model: resolved.florenceModelVersion(),
+        };
+      }
+      if (NATIVE_OCR_TERMINAL_MISSING.has(native.reason)) {
+        return { text: "", model: resolved.florenceModelVersion() };
+      }
+    }
     return {
       text: await resolved.runFlorence(input.task, input.imageUrl),
       model: resolved.florenceModelVersion(),

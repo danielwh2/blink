@@ -17,8 +17,16 @@ import {
   withoutAgentHeld,
 } from "../../../shared/derived-text";
 import { DUPLICATE_RELATIONS } from "../../../shared/duplicate-contracts";
+import {
+  saveEmbeddingText,
+  textEmbeddingVersion,
+} from "../../../shared/embeddings";
 import type { QueryResult } from "../../../shared/query-contracts";
 import type { OkFailure } from "../../../shared/query-contracts-shared";
+import {
+  DOCUMENT_EXCERPT_CHARS,
+  documentTextExcerpt,
+} from "../../core/document-text/document-text";
 import {
   embeddingInputFingerprint,
   readEmbeddingInputSave,
@@ -33,6 +41,7 @@ import { skipSaves } from "../../core/pipeline/reconciler-client";
 import { resumeStoppedSaves } from "../../core/pipeline/resume-stopped";
 import { runEnsurePoster } from "../../core/pipeline/workers/ensure-poster";
 import { runRenderTextCover } from "../../core/pipeline/workers/render-text-cover";
+import { encodeDocumentEmbedding } from "../../core/query-embeddings";
 import {
   findSavesMissingVideo,
   queueVideoDownloads,
@@ -233,6 +242,71 @@ export const savesMutationQueries = {
         params.embeddingModel,
       );
       return { ok: true, embeddingInput };
+    },
+  ),
+
+  "saves.embedText": query(
+    z.object({ id: StringParam }),
+    async (params): Promise<QueryResult<"saves.embedText">> => {
+      if (!params.id) return SAVE_NOT_FOUND;
+      const db = await getDb();
+      const save = readEmbeddingInputSave(db, params.id);
+      if (!save) {
+        return {
+          ok: true,
+          embeddingModel: null,
+          embeddingInput: null,
+          skipped: true,
+        };
+      }
+      const text = saveEmbeddingText({
+        ...save,
+        documentText: documentTextExcerpt(
+          db.$raw,
+          params.id,
+          DOCUMENT_EXCERPT_CHARS,
+        ),
+      });
+      if (!save.title?.trim() && !text) {
+        return {
+          ok: true,
+          embeddingModel: null,
+          embeddingInput: null,
+          skipped: true,
+        };
+      }
+      const input = embeddingInputFingerprint(save);
+      let vector: Array<number>;
+      try {
+        vector = await encodeDocumentEmbedding(save.title, text);
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+      const model = textEmbeddingVersion();
+      const current = readEmbeddingInputSave(db, params.id);
+      const embeddingInput =
+        current && input === embeddingInputFingerprint(current) ? input : null;
+      if (
+        embeddingInput === null &&
+        (await (
+          await import("../../core/note-lock/locked-notes")
+        ).isLockedNoteId(params.id))
+      ) {
+        return { ok: true, embeddingModel: model, embeddingInput };
+      }
+      await db
+        .update(saves)
+        .set({
+          embedding: vector,
+          embeddingModel: model,
+          embeddingInput,
+        })
+        .where(eq(saves.id, params.id));
+      syncVec(db.$raw, "text", params.id, vector, model);
+      return { ok: true, embeddingModel: model, embeddingInput };
     },
   ),
 

@@ -240,6 +240,7 @@ export function useNarrowedSaves(mode: SaveListMode, sourceFilter: string) {
       onSyncRefetch({
         models: LIBRARY_PAGE_MODELS,
         delayMs: 100,
+        burstDelayMs: 750,
         run: () => session.reload(),
       }),
     [session],

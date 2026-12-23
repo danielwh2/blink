@@ -118,6 +118,58 @@ describe("text embedding enricher", () => {
     expect(await missing.run(save())).toBeNull();
     expect(recorded.embedded).toEqual([]);
   });
+
+  it("prefers native Main ONNX embedding and falls back cleanly when unavailable", async () => {
+    const recorded: Recorded = { embedded: [], stored: [] };
+    const native = createTextEmbeddingEnricher({
+      ...dependencies(
+        {
+          id: "save-1",
+          title: "Receipt",
+          text: "TOTAL 12.50",
+          input: "input-native",
+        },
+        recorded,
+      ),
+      embedNative: async () => ({
+        ok: true,
+        embeddingModel: embedModelVersion(),
+        embeddingInput: "input-native",
+      }),
+    });
+
+    await expect(native.run(save({ embeddingInput: null }))).resolves.toEqual({
+      optimistic: {
+        embeddingModel: embedModelVersion(),
+        embeddingInput: "input-native",
+      },
+    });
+    expect(recorded.embedded).toEqual([]);
+    expect(recorded.stored).toEqual([]);
+
+    const fallback = createTextEmbeddingEnricher({
+      ...dependencies(
+        {
+          id: "save-1",
+          title: "Receipt",
+          text: "TOTAL 12.50",
+          input: "input-fallback",
+        },
+        recorded,
+      ),
+      embedNative: async () => ({ ok: false, error: "onnx unavailable" }),
+    });
+
+    await expect(fallback.run(save({ embeddingInput: null }))).resolves.toEqual(
+      {
+        optimistic: {
+          embeddingModel: embedModelVersion(),
+          embeddingInput: "input-fallback",
+        },
+      },
+    );
+    expect(recorded.embedded).toEqual([["Receipt", "TOTAL 12.50"]]);
+  });
 });
 
 function load(): void {

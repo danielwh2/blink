@@ -109,9 +109,37 @@ interface FlorenceBundle {
 }
 
 const florenceCache = new Map<string, Promise<FlorenceBundle>>();
+
+async function disposeOtherModelFamilies(
+  keep: "florence" | "embedding" | "whisper" | "sensitive",
+): Promise<void> {
+  if (keep !== "embedding") {
+    await embeddingProfiles.dispose();
+  }
+  if (keep !== "florence" && florenceCache.size > 0) {
+    const entries = [...florenceCache.values()];
+    florenceCache.clear();
+    for (const bundle of entries) {
+      await bundle.then((b) => b.model.dispose()).catch(() => {});
+    }
+  }
+  if (keep !== "whisper" && transcriberCache.size > 0) {
+    const entries = [...transcriberCache.values()];
+    transcriberCache.clear();
+    for (const transcriber of entries) {
+      await transcriber.then((t) => t.dispose()).catch(() => {});
+    }
+  }
+  if (keep !== "sensitive") {
+    const { disposeSensitiveModel } = await import("./sensitive-model");
+    await disposeSensitiveModel();
+  }
+}
+
 function getFlorence(): Promise<FlorenceBundle> {
-  return memo(florenceCache, IMAGE_MODEL.revision, () =>
-    withDevice("florence", async (device) => {
+  return memo(florenceCache, IMAGE_MODEL.revision, async () => {
+    await disposeOtherModelFamilies("florence");
+    return withDevice("florence", async (device) => {
       const model = await Florence2ForConditionalGeneration.from_pretrained(
         IMAGE_MODEL.id,
         {
@@ -142,8 +170,8 @@ function getFlorence(): Promise<FlorenceBundle> {
       // oxlint-disable-next-line no-console -- runs in the inference Web Worker, which has no electron-log bridge
       console.info(`[florence] ready (${device})`);
       return { model, processor, tokenizer };
-    }),
-  );
+    });
+  });
 }
 
 const CaptionSchema = z.string().catch("");
@@ -185,19 +213,24 @@ export async function coreFlorence(
 
 interface EmbeddingBundle extends LoadedEmbeddingProfile {
   model: PreTrainedModel;
-  processor: Processor;
+  processor: Processor | null;
   tokenizer: PreTrainedTokenizer;
 }
 
 async function loadEmbeddingBundle(
   profile: EmbeddingProfile,
 ): Promise<EmbeddingBundle> {
+  await disposeOtherModelFamilies("embedding");
   return withDevice("embedding-gemma", async (device) => {
     const options = { revision: EMBEDDING_MODEL.revision };
     const config = await AutoConfig.from_pretrained(
       EMBEDDING_MODEL.id,
       options,
     );
+    const textOnly = profile === "text-only";
+    if (textOnly) {
+      Object.assign(config, { audio_config: null, vision_config: null });
+    }
     const model = await AutoModel.from_pretrained(EMBEDDING_MODEL.id, {
       ...options,
       config,
@@ -206,11 +239,15 @@ async function loadEmbeddingBundle(
     });
     try {
       const [processor, tokenizer] = await Promise.all([
-        AutoProcessor.from_pretrained(EMBEDDING_MODEL.id, options),
+        textOnly
+          ? Promise.resolve(null)
+          : AutoProcessor.from_pretrained(EMBEDDING_MODEL.id, options),
         AutoTokenizer.from_pretrained(EMBEDDING_MODEL.id, options),
       ]);
       // oxlint-disable-next-line no-console -- runs in the inference Web Worker, which has no electron-log bridge
-      console.info(`[embedding-gemma] multimodal ready (${device}/q4)`);
+      console.info(
+        `[embedding-gemma] ${textOnly ? "text-only" : "multimodal"} ready (${device}/q4)`,
+      );
       return {
         model,
         processor,
@@ -279,6 +316,9 @@ function disposeTensors(values: ModelInputs): void {
 
 export async function coreClipImage(image: RawImage): Promise<Float32Array> {
   return embeddingProfiles.use("text-image", async ({ model, processor }) => {
+    if (!processor) {
+      throw new Error("[embedding-gemma] multimodal processor unavailable");
+    }
     const inputs: unknown = await processor(null, image);
     assertModelInputs(inputs);
     const [vector] = await runEmbedding(model, inputs, 1);
@@ -315,6 +355,7 @@ export async function coreClipAesthetic(
 export async function coreSensitiveContent(
   images: Array<RawImage>,
 ): Promise<Array<number>> {
+  await disposeOtherModelFamilies("sensitive");
   const { runSensitiveModel } = await import("./sensitive-model");
   return runSensitiveModel(images);
 }
@@ -333,7 +374,7 @@ export async function coreEmbedTexts(
   if (texts.length === 0) {
     return [];
   }
-  return embeddingProfiles.use("text-image", async ({ model, tokenizer }) => {
+  return embeddingProfiles.use("text-only", async ({ model, tokenizer }) => {
     const inputs: unknown = tokenizeEmbeddingTexts(
       (batch, options) => tokenizer(batch, options),
       texts,
@@ -347,6 +388,9 @@ export async function coreEmbedAudio(
   audio: Float32Array,
 ): Promise<Float32Array> {
   return embeddingProfiles.use("text-audio", async ({ model, processor }) => {
+    if (!processor) {
+      throw new Error("[embedding-gemma] multimodal processor unavailable");
+    }
     const inputs: unknown = await processor(null, null, audio);
     assertModelInputs(inputs);
     const [vector] = await runEmbedding(model, inputs, 1);
@@ -362,6 +406,9 @@ export async function coreEmbedVideoFrames(
   duration: number,
 ): Promise<Float32Array> {
   return embeddingProfiles.use("text-image", async ({ model, processor }) => {
+    if (!processor) {
+      throw new Error("[embedding-gemma] multimodal processor unavailable");
+    }
     return embedVideoFrames(frames, duration, model, async (video) => {
       const inputs: unknown = await processor(null, null, null, video);
       assertModelInputs(inputs);
@@ -380,8 +427,9 @@ type Transcriber = Awaited<
 
 const transcriberCache = new Map<string, Promise<Transcriber>>();
 function getTranscriber(): Promise<Transcriber> {
-  return memo(transcriberCache, TRANSCRIPTION_MODEL.revision, () =>
-    withDevice("whisper", async (device) => {
+  return memo(transcriberCache, TRANSCRIPTION_MODEL.revision, async () => {
+    await disposeOtherModelFamilies("whisper");
+    return withDevice("whisper", async (device) => {
       const pipe = await pipeline(
         "automatic-speech-recognition",
         TRANSCRIPTION_MODEL.id,
@@ -394,8 +442,8 @@ function getTranscriber(): Promise<Transcriber> {
       // oxlint-disable-next-line no-console -- runs in the inference Web Worker, which has no electron-log bridge
       console.info(`[whisper] ready (${device})`);
       return pipe;
-    }),
-  );
+    });
+  });
 }
 
 const TranscriptChunkSchema = z

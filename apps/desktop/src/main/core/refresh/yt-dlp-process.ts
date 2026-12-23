@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { constants as osConstants, setPriority } from "node:os";
 import {
   killProcessTree,
   ownProcessGroup,
@@ -32,6 +33,13 @@ export function runWithTimeout(
       windowsHide: true,
       detached: ownProcessGroup(),
     });
+    if (child.pid !== undefined) {
+      try {
+        setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        /** Best-effort priority hint so background yt-dlp/ffmpeg stays cool. */
+      }
+    }
     trackChildProcess(child);
     let stderr = "";
     let stdout = "";

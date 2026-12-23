@@ -144,4 +144,24 @@ describe("embedding profile cache", () => {
     expect(next).not.toBe(first);
     expect(loader.loaded).toEqual(["text-image", "text-audio"]);
   });
+
+  it("loads lean text-only first, upgrades in place for media, and reuses multimodal for text", async () => {
+    const loader = testLoader();
+    const cache = createEmbeddingProfileCache(loader.load);
+
+    const text1 = await cache.use("text-only", async (profile) => profile);
+    const text2 = await cache.use("text-only", async (profile) => profile);
+    expect(text2).toBe(text1);
+    expect(loader.loaded).toEqual(["text-only"]);
+    expect(loader.disposed).toEqual([]);
+
+    const image = await cache.use("text-image", async (profile) => profile);
+    expect(image).not.toBe(text1);
+    expect(loader.disposed).toEqual([text1.instance]);
+    expect(loader.loaded).toEqual(["text-only", "text-image"]);
+
+    const text3 = await cache.use("text-only", async (profile) => profile);
+    expect(text3).toBe(image);
+    expect(loader.loaded).toEqual(["text-only", "text-image"]);
+  });
 });

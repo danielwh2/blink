@@ -178,7 +178,10 @@ async function harvestThreadsFeed(
     partition?: string;
   } = {},
 ): Promise<SavedHarvestResult> {
-  const lease = await leaseWindow("threads", { partition: opts.partition });
+  const lease = await leaseWindow("threads", {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     const navOk = await navigateWithTimeout(lease.win, listUrl, NAV_TIMEOUT_MS);
     if (!navOk) return { ok: false, reason: "timeout" };

@@ -62,6 +62,32 @@ export interface InFlight {
 
 export const inFlight = new Map<string, InFlight>();
 
+const activeSyncListeners = new Set<(count: number) => void>();
+
+export function activeSyncCount(): number {
+  return inFlight.size;
+}
+
+export function onActiveSyncChange(
+  listener: (count: number) => void,
+): () => void {
+  activeSyncListeners.add(listener);
+  return () => {
+    activeSyncListeners.delete(listener);
+  };
+}
+
+export function notifyActiveSyncChange(): void {
+  const count = inFlight.size;
+  for (const listener of activeSyncListeners) {
+    try {
+      listener(count);
+    } catch (error) {
+      log.warn("[pond sync] active sync listener threw", error);
+    }
+  }
+}
+
 export function isSyncing(accountId: string): boolean {
   return inFlight.has(accountId);
 }

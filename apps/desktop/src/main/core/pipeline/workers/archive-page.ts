@@ -341,6 +341,7 @@ async function crawlSite(
   const leaseOptions: Parameters<typeof leaseWindow>[1] = {
     signal,
     reportActivity: opts.reportActivity,
+    mediaMode: "archive",
   };
   if (opts.partition) leaseOptions.partition = opts.partition;
   const lease = await leaseWindow("web", leaseOptions);

@@ -49,6 +49,7 @@ import {
 } from "./core/storage-watcher";
 import { recoverInterruptedSyncs, subscribeToSyncStatus } from "./core/sync";
 import { startLaunchSync } from "./core/sync/launch";
+import { disposeVisionOcr } from "./core/vision-ocr";
 import {
   registerCacheMaintenanceCron,
   registerInboxSnoozeCron,
@@ -331,6 +332,7 @@ export async function stopBackgroundServices(
   }
   disposeQueueWorkerHost();
   disposePostRenderHost();
+  disposeVisionOcr();
   killTrackedProcessTrees();
   closePreviewWindows();
   closeCombineImagesWindow();

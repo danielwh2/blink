@@ -53,7 +53,8 @@ const CAPTURE_TIMEOUT_MS = 6000;
 /** Offscreen frames arrive on the paint event; wait this long for one before retrying a capture. */
 const PAINT_WAIT_MS = 1500;
 const RENDER_TIMEOUT_MS = 24_000;
-const IDLE_DISPOSE_MS = 60_000;
+const IDLE_DISPOSE_MS = 20_000;
+const OFFSCREEN_RENDER_FPS = 15;
 
 let win: BrowserWindow | null = null;
 let chain: Promise<unknown> = Promise.resolve();
@@ -101,8 +102,11 @@ function ensureWindow(): BrowserWindow {
       sandbox: true,
       /** Offscreen windows otherwise throttle timers/rAF, stalling image loads. */
       backgroundThrottling: false,
+      spellcheck: false,
+      webgl: false,
     },
   });
+  win.webContents.setFrameRate(OFFSCREEN_RENDER_FPS);
   win.on("closed", () => {
     win = null;
   });

@@ -95,6 +95,7 @@ import type {
 import type {
   LibraryLocationResult,
   MediaUnderstandInput,
+  NativeOcrInput,
   SystemQueryResults,
 } from "./query-contracts-system";
 import type { QueueQueryInputs, QueueQueryResults } from "./queue-contracts";
@@ -213,6 +214,7 @@ export interface QueryInputs
     MediaProcessingQueryInputs,
     TagGroupQueryInputs {
   "saves.understandMedia": MediaUnderstandInput;
+  "saves.nativeOcr": NativeOcrInput;
   "folders.rules.get": { id: string };
   "folders.rules.set": {
     id: string;

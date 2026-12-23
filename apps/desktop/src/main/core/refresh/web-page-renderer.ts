@@ -18,7 +18,7 @@ export async function renderPageHtml(
   url: string,
   signal?: AbortSignal,
 ): Promise<RenderPageResult> {
-  const lease = await leaseWindow("web", { signal });
+  const lease = await leaseWindow("web", { signal, mediaMode: "minimal" });
   try {
     const webContents = lease.win.webContents;
     let status = 0;

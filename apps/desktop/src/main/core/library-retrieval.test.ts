@@ -330,4 +330,29 @@ describe("LibraryRetrievalService", () => {
     );
     expect(harness.neighborLimits).toEqual([4000]);
   });
+
+  it("ranks exact lexical matches ahead of noisy dense neighbors and drops orthogonal noise", async () => {
+    const harness = fakeDb({
+      candidates: [{ id: "exact", rank: -5 }],
+      knnText: [
+        { id: "close-semantic", distance: 0.4 },
+        { id: "orthogonal-noise", distance: 1.2 },
+      ],
+      rows: [
+        arenaVideo("exact", 100),
+        arenaVideo("close-semantic", 200),
+        arenaVideo("orthogonal-noise", 300),
+      ],
+    });
+    const result = await retrieveLibraryWithStore(
+      harness.db,
+      { query: "shader" },
+      {},
+      { text: { model: "model@1", vector: [1, 0] } },
+    );
+    expect(result.hits.map((hit) => hit.id)).toEqual([
+      "exact",
+      "close-semantic",
+    ]);
+  });
 });

@@ -55,6 +55,10 @@ let stopListening: (() => void) | undefined;
 let pending = false;
 let dirty = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let lastFinishedAt = -Infinity;
+const NORMAL_DELAY_MS = 150;
+const BURST_DELAY_MS = 750;
+const BURST_WINDOW_MS = 1000;
 /** Tags, saved views and settings never change a count. */
 const COUNTED_MODELS: ReadonlySet<string> = new Set([
   "save",
@@ -62,12 +66,15 @@ const COUNTED_MODELS: ReadonlySet<string> = new Set([
   "folder",
 ]);
 
-function schedule(): void {
+function schedule(inBurst = false): void {
   if (timer) return;
-  timer = setTimeout(() => {
-    timer = undefined;
-    void refresh();
-  }, 150);
+  timer = setTimeout(
+    () => {
+      timer = undefined;
+      void refresh();
+    },
+    inBurst ? BURST_DELAY_MS : NORMAL_DELAY_MS,
+  );
 }
 
 async function refresh(): Promise<void> {
@@ -86,7 +93,8 @@ async function refresh(): Promise<void> {
     log.warn("[pond] sidebar counts failed", cause);
   } finally {
     pending = false;
-    if (users > 0 && dirty) schedule();
+    lastFinishedAt = Date.now();
+    if (users > 0 && dirty) schedule(true);
   }
 }
 
@@ -98,7 +106,9 @@ export function useSidebarCounts(): LibrarySidebarCounts {
     users += 1;
     if (users === 1) {
       stopListening = window.pond.onSyncAction((action) => {
-        if (COUNTED_MODELS.has(action.modelName)) schedule();
+        if (COUNTED_MODELS.has(action.modelName)) {
+          schedule(Date.now() - lastFinishedAt < BURST_WINDOW_MS);
+        }
       });
     }
     return () => {
@@ -109,6 +119,7 @@ export function useSidebarCounts(): LibrarySidebarCounts {
       if (timer) clearTimeout(timer);
       timer = undefined;
       loadedKey = null;
+      lastFinishedAt = -Infinity;
       store.setState(() => EMPTY);
     };
   }, []);

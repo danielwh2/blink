@@ -1,4 +1,5 @@
 import { saveEmbeddingText } from "@shared/embeddings";
+import type { SavesMutationQueryResults } from "@shared/saves-mutation-contracts";
 import type { SavesReadQueryResults } from "@shared/saves-read-contracts";
 import {
   embedDocument,
@@ -10,6 +11,10 @@ import { getPrefsSnapshot } from "@/shared/state/prefs";
 import type { Enricher } from "../types";
 
 export interface TextEmbeddingDependencies {
+  /** Native Main-process ONNX embedding path: avoids loading a second EmbeddingGemma copy into Chromium WebGPU. */
+  embedNative?(
+    id: string,
+  ): Promise<SavesMutationQueryResults["saves.embedText"]>;
   /** The main process holds the transcript and document text, so it builds the text and its fingerprint. */
   readInput(id: string): Promise<SavesReadQueryResults["saves.embeddingInput"]>;
   embedDocument(title: string | null, text: string): Promise<Float32Array>;
@@ -42,6 +47,18 @@ export function createTextEmbeddingEnricher(
       );
     },
     async run(save: Save) {
+      if (deps.embedNative) {
+        const native = await deps.embedNative(save.id).catch(() => null);
+        if (native?.ok) {
+          if (native.skipped || !native.embeddingModel) return null;
+          return {
+            optimistic: {
+              embeddingModel: native.embeddingModel,
+              embeddingInput: native.embeddingInput,
+            },
+          };
+        }
+      }
       const { title, text, input } = await deps.readInput(save.id);
       if (input === null || (!title?.trim() && !text)) return null;
       const vec = await deps.embedDocument(title, text);
@@ -58,6 +75,7 @@ export function createTextEmbeddingEnricher(
 }
 
 export const textEmbeddingEnricher = createTextEmbeddingEnricher({
+  embedNative: (id) => window.pond.query("saves.embedText", { id }),
   readInput: (id) => window.pond.query("saves.embeddingInput", { id }),
   embedDocument,
   setEmbedding,

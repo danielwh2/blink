@@ -14,6 +14,7 @@ export const MachinePaceWireSchema = z.object({
   thermal: ThermalStateSchema,
   onBattery: z.boolean(),
   memoryPressure: z.enum(["normal", "warning", "critical"]).optional(),
+  ingestBusy: z.boolean().optional(),
 });
 
 export type MachinePaceWire = z.infer<typeof MachinePaceWireSchema>;
@@ -25,6 +26,7 @@ export interface MachinePace {
   thermal: ThermalState;
   reliefAt: number | null;
   memoryPressure?: "normal" | "warning" | "critical";
+  ingestBusy?: boolean;
 }
 
 /** Keep heavy work paused after the Mac leaves serious or critical heat so it can cool. */
@@ -57,10 +59,11 @@ export function playbackPaused(pace: MachinePace, now: number): boolean {
   return pace.hidden || !pace.focused || thermalHot(pace, now);
 }
 
-/** Inference stops while the window is hidden or the Mac is hot. A background window still finishes work, more slowly. */
+/** Inference stops while the window is hidden, ingest is running, or the Mac is hot. A background window still finishes work, more slowly. */
 export function enrichmentSuspended(pace: MachinePace, now: number): boolean {
   return (
     pace.hidden ||
+    pace.ingestBusy === true ||
     thermalHot(pace, now) ||
     pace.memoryPressure === "warning" ||
     pace.memoryPressure === "critical"

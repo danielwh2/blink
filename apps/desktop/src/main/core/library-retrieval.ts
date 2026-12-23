@@ -172,8 +172,30 @@ function knnLimit(limit: number): number {
   return Math.max(limit * 8, 200);
 }
 
+/**
+ * Weighted FTS5 BM25 over `saves_fts` columns:
+ * id (unindexed), title, description, author, tag_names, caption, ocr_text, transcript, notes, url, document_text.
+ * Prioritizes explicit user/author fields (title, tags, author, notes) over noisy OCR, URLs, and long document bodies.
+ */
+export const SAVES_FTS_BM25 = sql<number>`bm25(saves_fts, 0.0, 10.0, 4.0, 6.0, 8.0, 3.0, 2.5, 2.0, 6.0, 1.5, 1.0)`;
+
+const CHANNEL_WEIGHTS: Record<Exclude<RetrievalChannel, "recent">, number> = {
+  fts: 1.6,
+  excerpt: 1.25,
+  text: 1.0,
+  media: 0.9,
+};
+
+/** Cosine-distance ceiling applied to dense neighbors when lexical matches already anchor the query, dropping orthogonal noise. */
+const HYBRID_DENSE_CUTOFF = {
+  text: 1.0,
+  media: 0.98,
+} as const;
+
 export type RetrievalRecord = Omit<LibraryRetrievalHit, "score" | "channels">;
 export interface RetrievalStore {
+  /** True when lexicalCandidates and neighbors already enforce the caller's SQL scope, skipping redundant admittedIds round-trips. */
+  readonly preScoped?: boolean;
   records(
     condition: SQL | undefined,
     recentLimit?: number,
@@ -204,6 +226,7 @@ const LexicalCandidatesSchema = z.array(
 
 export function retrievalStore(db: Db): RetrievalStore {
   return {
+    preScoped: true,
     async records(condition, recentLimit) {
       const query = db.select(projection).from(saves).where(condition);
       return recentLimit === undefined
@@ -231,11 +254,11 @@ export function retrievalStore(db: Db): RetrievalStore {
       }
       return LexicalCandidatesSchema.parse(
         db
-          .select({ id: saves.id, rank: sql<number>`bm25(saves_fts)` })
+          .select({ id: saves.id, rank: SAVES_FTS_BM25 })
           .from(sql`saves_fts`)
           .innerJoin(saves, sql`${saves.id} = saves_fts.id`)
           .where(and(condition, sql`saves_fts match ${match}`))
-          .orderBy(sql`bm25(saves_fts)`)
+          .orderBy(SAVES_FTS_BM25, desc(saves.savedAt))
           .limit(limit)
           .all(),
       );
@@ -285,6 +308,31 @@ const NeighborsSchema = z.array(
 
 /** The most neighbors sqlite-vec returns for one query. */
 const MAX_KNN = 4096;
+/** Stay well below SQLite's SQLITE_MAX_VARIABLE_NUMBER when scoring unindexed IDs via IN (...). */
+const UNINDEXED_ID_BATCH_LIMIT = 900;
+
+const rowidsTableCache = new WeakMap<object, Set<VecKind>>();
+
+/**
+ * sqlite-vec backs every `vec0(save_id TEXT PRIMARY KEY, ...)` table with a real B-tree
+ * `<table_name>_rowids(id TEXT UNIQUE NOT NULL)`. Checking membership against that index
+ * avoids full-scanning the virtual table twice per hybrid search.
+ */
+function vecRowidsTable(db: Db, kind: VecKind): string | null {
+  const tableName = `${VEC_TABLES[kind]}_rowids`;
+  let confirmed = rowidsTableCache.get(db.$raw);
+  if (confirmed?.has(kind)) return tableName;
+  const row = db.$raw
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName);
+  if (!row) return null;
+  if (!confirmed) {
+    confirmed = new Set();
+    rowidsTableCache.set(db.$raw, confirmed);
+  }
+  confirmed.add(kind);
+  return tableName;
+}
 
 /**
  * The closest Saves in scope from the vector index, which is many times faster than reading
@@ -302,11 +350,15 @@ function indexedNeighbors(
   if (!magnitude) return [];
   const unit = toVecBlob(vector.map((value) => value / magnitude));
   const table = sql.identifier(VEC_TABLES[kind]);
+  const rowidsTable = vecRowidsTable(db, kind);
   /** sqlite-vec returns nothing at all when one id in the filter has no row, so only indexed Saves go in. */
+  const inIndex = rowidsTable
+    ? sql`exists (select 1 from ${sql.identifier(rowidsTable)} where id = ${saves.id})`
+    : sql`${saves.id} in (select save_id from ${table})`;
   const scoped = db
     .select({ id: saves.id })
     .from(saves)
-    .where(and(condition, sql`${saves.id} in (select save_id from ${table})`));
+    .where(and(condition, inIndex));
   const rows = NeighborsSchema.parse(
     db.all(
       sql`select save_id as id, distance from ${table}
@@ -327,6 +379,41 @@ function unindexedNeighbors(
   indexed: boolean,
 ): Array<Neighbor> {
   const column = kind === "text" ? saves.embedding : saves.clipEmbedding;
+  const rowidsTable = indexed ? vecRowidsTable(db, kind) : null;
+  const notInIndex = indexed
+    ? rowidsTable
+      ? sql`not exists (select 1 from ${sql.identifier(rowidsTable)} where id = ${saves.id})`
+      : sql`${saves.id} not in (select save_id from ${sql.identifier(VEC_TABLES[kind])})`
+    : undefined;
+
+  if (indexed && rowidsTable) {
+    /** Fast index-only check first so fully-indexed libraries never touch or JSON-parse `saves.embedding`. */
+    const missing = db
+      .select({ id: saves.id })
+      .from(saves)
+      .where(and(condition, sql`${column} is not null`, notInIndex))
+      .all();
+    if (missing.length === 0) return [];
+    if (missing.length <= UNINDEXED_ID_BATCH_LIMIT) {
+      const distance = sql<number>`vec_distance_cosine(${column}, ${JSON.stringify(vector)})`;
+      return db
+        .select({ id: saves.id, distance })
+        .from(saves)
+        .where(
+          and(
+            inArray(
+              saves.id,
+              missing.map((row) => row.id),
+            ),
+            sql`json_array_length(${column}) = ${vector.length}`,
+          ),
+        )
+        .orderBy(distance)
+        .limit(limit)
+        .all();
+    }
+  }
+
   const distance = sql<number>`vec_distance_cosine(${column}, ${JSON.stringify(vector)})`;
   return db
     .select({ id: saves.id, distance })
@@ -335,9 +422,7 @@ function unindexedNeighbors(
       and(
         condition,
         sql`${column} is not null`,
-        indexed
-          ? sql`${saves.id} not in (select save_id from ${sql.identifier(VEC_TABLES[kind])})`
-          : undefined,
+        notInIndex,
         sql`json_array_length(${column}) = ${vector.length}`,
       ),
     )
@@ -361,22 +446,27 @@ async function denseChannel(
   vector: VersionedVector,
   clauses: Array<SQL>,
   limit: number,
+  maxDistance?: number,
 ): Promise<Array<string>> {
-  const ids = store
-    .neighbors(
-      kind,
-      vector.vector,
-      knnLimit(limit),
-      and(
-        ...clauses,
-        eq(
-          kind === "text" ? saves.embeddingModel : saves.clipModel,
-          vector.model,
-        ),
+  const hits = store.neighbors(
+    kind,
+    vector.vector,
+    knnLimit(limit),
+    and(
+      ...clauses,
+      eq(
+        kind === "text" ? saves.embeddingModel : saves.clipModel,
+        vector.model,
       ),
-    )
-    .map((hit) => hit.id);
+    ),
+  );
+  const ids = (
+    maxDistance === undefined
+      ? hits
+      : hits.filter((hit) => hit.distance <= maxDistance)
+  ).map((hit) => hit.id);
   if (!ids.length) return [];
+  if (store.preScoped) return ids;
   const modelColumn = kind === "text" ? saves.embeddingModel : saves.clipModel;
   const rows = await store.admittedIds(
     and(...clauses, eq(modelColumn, vector.model), inArray(saves.id, ids)),
@@ -447,7 +537,10 @@ export async function retrieveLibraryWithStore(
     return { hits, saves: publicSaves(hits) };
   }
 
-  const ranked: Array<{ channel: RetrievalChannel; ids: Array<string> }> = [];
+  const ranked: Array<{
+    channel: Exclude<RetrievalChannel, "recent">;
+    ids: Array<string>;
+  }> = [];
   if (match) {
     const candidates = store.lexicalCandidates(
       query,
@@ -455,22 +548,17 @@ export async function retrieveLibraryWithStore(
       and(...clauses),
     );
     if (candidates.length) {
-      const rows = await store.admittedIds(
-        and(
-          ...clauses,
-          inArray(
-            saves.id,
-            candidates.map((row) => row.id),
-          ),
-        ),
-      );
-      const admitted = new Set(rows.map((row) => row.id));
-      ranked.push({
-        channel: "fts",
-        ids: candidates
-          .map((candidate) => candidate.id)
-          .filter((id) => admitted.has(id)),
-      });
+      let ids = candidates.map((candidate) => candidate.id);
+      if (!store.preScoped) {
+        const rows = await store.admittedIds(
+          and(...clauses, inArray(saves.id, ids)),
+        );
+        const admitted = new Set(rows.map((row) => row.id));
+        ids = ids.filter((id) => admitted.has(id));
+      }
+      if (ids.length) {
+        ranked.push({ channel: "fts", ids });
+      }
     }
   }
 
@@ -482,6 +570,7 @@ export async function retrieveLibraryWithStore(
     if (ids.length) ranked.push({ channel: "excerpt", ids });
   }
 
+  const hasLexicalHits = ranked.length > 0;
   if (queryEmbeddings.text) {
     const ids = await denseChannel(
       store,
@@ -489,6 +578,7 @@ export async function retrieveLibraryWithStore(
       queryEmbeddings.text,
       clauses,
       limit,
+      hasLexicalHits ? HYBRID_DENSE_CUTOFF.text : undefined,
     );
     if (ids.length) ranked.push({ channel: "text", ids });
   }
@@ -499,6 +589,7 @@ export async function retrieveLibraryWithStore(
       queryEmbeddings.media,
       clauses,
       limit,
+      hasLexicalHits ? HYBRID_DENSE_CUTOFF.media : undefined,
     );
     if (ids.length) ranked.push({ channel: "media", ids });
   }
@@ -511,7 +602,11 @@ export async function retrieveLibraryWithStore(
       channelById.set(id, channels);
     }
   }
-  const fused = reciprocalRankFusion(ranked.map((list) => list.ids))
+  const fused = reciprocalRankFusion(
+    ranked.map((list) => list.ids),
+    60,
+    ranked.map((list) => CHANNEL_WEIGHTS[list.channel]),
+  )
     .filter((row) => row.id !== excludedId)
     .slice(0, Math.max(limit * 4, 50));
   if (!fused.length) return { hits: [], saves: [] };

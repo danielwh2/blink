@@ -1,4 +1,5 @@
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import type {
   PreTrainedModel,
@@ -276,6 +277,38 @@ async function loadEmbeddingTextBundle(): Promise<EmbeddingTextBundle> {
   return held.value;
 }
 
+/** Cap ONNX CPU threads in Main so interactive semantic queries stay fast without pegging every core. */
+const ORT_INTRA_OP_THREADS = Math.min(
+  4,
+  Math.max(1, Math.floor(cpus().length / 2)),
+);
+const QUERY_EMBEDDING_CACHE_SIZE = 64;
+
+export function createQueryEmbeddingCache<T>(
+  compute: (key: string) => Promise<T>,
+  maxEntries = QUERY_EMBEDDING_CACHE_SIZE,
+): (key: string) => Promise<T> {
+  const cache = new Map<string, Promise<T>>();
+  return (key) => {
+    const existing = cache.get(key);
+    if (existing) {
+      cache.delete(key);
+      cache.set(key, existing);
+      return existing;
+    }
+    const pending = compute(key);
+    cache.set(key, pending);
+    if (cache.size > maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    pending.catch(() => {
+      if (cache.get(key) === pending) cache.delete(key);
+    });
+    return pending;
+  };
+}
+
 async function loadEmbeddingTextBundleUnlocked(
   cacheDir: string,
 ): Promise<EmbeddingTextBundle> {
@@ -295,6 +328,10 @@ async function loadEmbeddingTextBundleUnlocked(
       config,
       device: "cpu",
       dtype: EMBEDDING_MODEL_DTYPE,
+      session_options: {
+        intraOpNumThreads: ORT_INTRA_OP_THREADS,
+        interOpNumThreads: 1,
+      },
     }),
   ]);
   return {
@@ -399,6 +436,10 @@ async function embedQuery(
   );
 }
 
+const cachedQueryVector = createQueryEmbeddingCache((formattedQuery) =>
+  embeddingText.use((bundle) => embedQuery(bundle, formattedQuery)),
+);
+
 export async function encodeQueryEmbeddings(
   query: string,
   media: Array<MediaType>,
@@ -411,10 +452,9 @@ export async function encodeQueryEmbeddings(
   const channels = queryEmbeddingChannels(media, resolvedPrefs.ai);
   if (!channels.text && !channels.media) return {};
 
+  const formatted = embeddingQueryText(task, trimmed);
   const vector = await raceEmbeddingBudget(
-    embeddingText.use((bundle) =>
-      embedQuery(bundle, embeddingQueryText(task, trimmed)),
-    ),
+    cachedQueryVector(formatted),
     QUERY_EMBEDDING_BUDGET_MS,
   );
   if (vector === null) {
@@ -451,8 +491,6 @@ export function createDistinctSearch(
 ): (query: string) => Promise<Array<number> | null> {
   /** What every search vector shares, from a search with no words. It only changes with the model. */
   let shared: Array<number> | null = null;
-  /** A sync reload repeats the open search, which must not keep the model loaded. */
-  let last: { query: string; vector: Promise<Array<number>> } | null = null;
 
   async function encode(query: string): Promise<Array<number>> {
     const texts = [query, ...(shared ? [] : [""])].map(embeddingSearchQuery);
@@ -462,16 +500,11 @@ export function createDistinctSearch(
     return distinctSearchVector(search, shared);
   }
 
-  return (query) => {
-    if (last?.query !== query) {
-      const current = { query, vector: encode(query) };
-      last = current;
-      current.vector.catch(() => {
-        if (last === current) last = null;
-      });
-    }
-    return raceEmbeddingBudget(last.vector, RELATED_EMBEDDING_BUDGET_MS);
-  };
+  /** LRU cache so repeated searches and sync reloads resolve in microseconds without re-running ONNX. */
+  const cached = createQueryEmbeddingCache(encode);
+
+  return (query) =>
+    raceEmbeddingBudget(cached(query), RELATED_EMBEDDING_BUDGET_MS);
 }
 
 const distinctSearch = createDistinctSearch((texts) =>
@@ -502,6 +535,18 @@ export function encodeClassificationLabelEmbeddings(
   texts: Array<string>,
 ): Promise<Array<Array<number>>> {
   return encodeTextBatch(texts);
+}
+
+/**
+ * Embeds a single Save document natively in Main (`onnxruntime-node`), sharing the same
+ * text-only model instance as semantic search so enrichment doesn't spin up Chromium WebGPU.
+ */
+export async function encodeDocumentEmbedding(
+  title: string | null,
+  text: string,
+): Promise<Array<number>> {
+  const formatted = embeddingDocument(title, text);
+  return embeddingText.use((bundle) => embedQuery(bundle, formatted));
 }
 
 /**

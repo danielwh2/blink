@@ -8,6 +8,7 @@ import { reciprocalRankFusion } from "../lib/rank-fusion";
 import {
   cosineSimilarity,
   createDistinctSearch,
+  createQueryEmbeddingCache,
   distinctSearchVector,
   embeddingModelCacheComplete,
   embeddingQueryText,
@@ -77,6 +78,43 @@ describe("hybrid retrieval ranking", () => {
   it("deduplicates repeated IDs within a single rank list", () => {
     const fused = reciprocalRankFusion([["one", "one"]]);
     expect(fused).toHaveLength(1);
+  });
+
+  it("weights higher-authority channels ahead of weaker channels", () => {
+    const fused = reciprocalRankFusion(
+      [["lexical"], ["semantic"]],
+      60,
+      [1.6, 1.0],
+    );
+    expect(fused.map((entry) => entry.id)).toEqual(["lexical", "semantic"]);
+  });
+
+  it("caches query embeddings in an LRU and evicts failed loads", async () => {
+    let calls = 0;
+    const cached = createQueryEmbeddingCache(async (key: string) => {
+      calls += 1;
+      if (key === "boom") throw new Error("boom");
+      return [calls, key.length];
+    }, 2);
+
+    const [a1, a2] = await Promise.all([cached("alpha"), cached("alpha")]);
+    expect(a1).toEqual(a2);
+    expect(calls).toBe(1);
+
+    await cached("beta");
+    await cached("alpha");
+    await cached("gamma");
+    expect(calls).toBe(3);
+
+    await cached("alpha");
+    expect(calls).toBe(3);
+
+    await cached("beta");
+    expect(calls).toBe(4);
+
+    await expect(cached("boom")).rejects.toThrow("boom");
+    await expect(cached("boom")).rejects.toThrow("boom");
+    expect(calls).toBe(6);
   });
 
   it("selects document-text and media channels independently without loading a model", () => {

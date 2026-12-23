@@ -1,21 +1,36 @@
 import { SOURCES } from "@pond/schema/db";
 import type { Source } from "@pond/schema/db";
 import type { ReportDownloadActivity } from "@shared/download-activity";
-import { BrowserWindow, session } from "electron";
+import { BrowserWindow, powerMonitor, session } from "electron";
 import { resolvePreload } from "../../../lib/resolve-preload";
 import { acquire, sourcePausedUntil } from "../../pipeline/rate-governor";
 import { unpaced } from "../../pipeline/request-pace";
 import type { RequestPace } from "../../pipeline/request-pace";
 import { loadBrowserAgent, presentBrowserAgent } from "./browser-agent";
 import { PARTITION } from "./constants";
+import { shouldCancelHarvestRequest } from "./resource-filter";
+import type { HarvestMediaMode } from "./resource-filter";
 
 export const GLOBAL_POOL_CAP = 3;
 
-/** Idle windows keep a heavy SPA resident in a full renderer process; blank on release and tear down after this grace so a finished sync doesn't pin CPU/memory. */
-const IDLE_EVICT_MS = 60_000;
+/** Keep a released window warm briefly so paced consecutive fetches reuse the same Chromium renderer instead of cold-booting a fresh process per item. */
+const BLANK_GRACE_MS = 15_000;
+/** Idle windows keep a heavy SPA resident in a full renderer process; blank after the reuse grace and tear down after this timeout so a finished sync doesn't pin CPU/memory. */
+const IDLE_EVICT_MS = 35_000;
+
+/** Cap concurrent hidden Chromium SPAs to 2 normally and 1 when macOS warms up so fans never spin up. */
+function effectivePoolCap(): number {
+  if (process.platform === "darwin") {
+    const thermal = powerMonitor.getCurrentThermalState();
+    if (thermal === "fair" || thermal === "serious" || thermal === "critical") {
+      return 1;
+    }
+  }
+  return Math.min(2, GLOBAL_POOL_CAP);
+}
 
 const PER_SOURCE_CAP = {
-  twitter: 3,
+  twitter: 2,
   instagram: 2,
   tiktok: 2,
   youtube: 2,
@@ -46,15 +61,18 @@ interface PoolSlot {
   partition: string;
   busy: boolean;
   source: Source | null;
+  blankTimer: ReturnType<typeof setTimeout> | null;
   evictTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface Waiter {
   partition: string;
+  mediaMode: HarvestMediaMode;
   resolve: (slot: PoolSlot) => void;
 }
 
 const pool: Array<PoolSlot> = [];
+const windowMediaMode = new Map<number, HarvestMediaMode>();
 const busyBySource = {
   twitter: 0,
   instagram: 0,
@@ -93,27 +111,44 @@ function queueFor(source: Source): Array<Waiter> {
   return created;
 }
 
-/** Every signed-in YouTube page rotates its Google session, which signs out any other copy of it. */
-const SESSION_ROTATION_URLS = [
-  "*://accounts.youtube.com/RotateCookies*",
-  "*://accounts.google.com/RotateCookies*",
-];
-const heldRotation = new WeakSet<Electron.Session>();
+const filteredSessions = new WeakSet<Electron.Session>();
 
-/** Pond borrows your browser's session, so only the browser rotates it and the extension forwards each rotation. */
-function holdSessionRotation(persistent: Electron.Session): void {
-  if (heldRotation.has(persistent)) return;
-  heldRotation.add(persistent);
-  persistent.webRequest.onBeforeRequest(
-    { urls: SESSION_ROTATION_URLS },
-    (_details, callback) => callback({ cancel: true }),
-  );
+/**
+ * Single unified `onBeforeRequest` per session partition:
+ * 1) Always blocks YouTube/Google session cookie rotation (Pond borrows the user's browser session).
+ * 2) Cancels unneeded Chromium subresources (video streams, webfonts, timeline images on API walks)
+ *    keyed strictly by `webContentsId`, leaving Main-process `session.fetch` calls untouched.
+ */
+function installSessionRequestFilter(persistent: Electron.Session): void {
+  if (filteredSessions.has(persistent)) return;
+  filteredSessions.add(persistent);
+  persistent.webRequest.onBeforeRequest((details, callback) => {
+    const mode =
+      details.webContentsId !== undefined
+        ? windowMediaMode.get(details.webContentsId)
+        : undefined;
+    callback({
+      cancel: shouldCancelHarvestRequest({
+        url: details.url,
+        resourceType: details.resourceType,
+        mode,
+      }),
+    });
+  });
 }
 
-function createHiddenWindow(partition: string): BrowserWindow {
+function setWindowMediaMode(win: BrowserWindow, mode: HarvestMediaMode): void {
+  if (win.isDestroyed()) return;
+  windowMediaMode.set(win.webContents.id, mode);
+}
+
+function createHiddenWindow(
+  partition: string,
+  initialMode: HarvestMediaMode = "minimal",
+): BrowserWindow {
   const persistent = session.fromPartition(partition);
   presentBrowserAgent(persistent, partition);
-  holdSessionRotation(persistent);
+  installSessionRequestFilter(persistent);
 
   const win = new BrowserWindow({
     show: false,
@@ -127,12 +162,17 @@ function createHiddenWindow(partition: string): BrowserWindow {
       preload: resolvePreload("scrape.cjs"),
       plugins: false,
       webgl: false,
+      spellcheck: false,
+      enableWebSQL: false,
       autoplayPolicy: "document-user-activation-required",
     },
   });
+  const webContentsId = win.webContents.id;
+  windowMediaMode.set(webContentsId, initialMode);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.setAudioMuted(true);
   win.on("closed", () => {
+    windowMediaMode.delete(webContentsId);
     const idx = pool.findIndex((s) => s.win === win);
     if (idx !== -1) pool.splice(idx, 1);
   });
@@ -145,6 +185,10 @@ interface Lease {
 }
 
 function cancelEviction(slot: PoolSlot): void {
+  if (slot.blankTimer) {
+    clearTimeout(slot.blankTimer);
+    slot.blankTimer = null;
+  }
   if (slot.evictTimer) {
     clearTimeout(slot.evictTimer);
     slot.evictTimer = null;
@@ -159,7 +203,14 @@ function blankAndScheduleEviction(slot: PoolSlot): void {
   if (slot.win.isDestroyed()) {
     return;
   }
-  void slot.win.loadURL("about:blank").catch(ignoreInterruptedBlank);
+  setWindowMediaMode(slot.win, "minimal");
+  slot.blankTimer = setTimeout(() => {
+    slot.blankTimer = null;
+    if (!slot.busy && !slot.win.isDestroyed()) {
+      void slot.win.loadURL("about:blank").catch(ignoreInterruptedBlank);
+    }
+  }, BLANK_GRACE_MS);
+  slot.blankTimer.unref?.();
   slot.evictTimer = setTimeout(() => {
     slot.evictTimer = null;
     if (!slot.busy && !slot.win.isDestroyed()) slot.win.destroy();
@@ -167,8 +218,13 @@ function blankAndScheduleEviction(slot: PoolSlot): void {
   slot.evictTimer.unref?.();
 }
 
-function claimSlot(slot: PoolSlot, source: Source): Lease {
+function claimSlot(
+  slot: PoolSlot,
+  source: Source,
+  mediaMode: HarvestMediaMode,
+): Lease {
   cancelEviction(slot);
+  setWindowMediaMode(slot.win, mediaMode);
   slot.busy = true;
   slot.source = source;
   busyBySource[source] += 1;
@@ -192,12 +248,20 @@ interface LeaseOptions {
   signal?: AbortSignal;
   partition?: string;
   reportActivity?: ReportDownloadActivity;
+  mediaMode?: HarvestMediaMode;
 }
 
-function retargetSlot(slot: PoolSlot, partition: string): void {
-  if (slot.partition === partition) return;
+function retargetSlot(
+  slot: PoolSlot,
+  partition: string,
+  mediaMode: HarvestMediaMode,
+): void {
+  if (slot.partition === partition) {
+    setWindowMediaMode(slot.win, mediaMode);
+    return;
+  }
   const old = slot.win;
-  slot.win = createHiddenWindow(partition);
+  slot.win = createHiddenWindow(partition, mediaMode);
   slot.partition = partition;
   if (!old.isDestroyed()) old.destroy();
 }
@@ -205,14 +269,16 @@ function retargetSlot(slot: PoolSlot, partition: string): void {
 function enqueueWaiter(
   source: Source,
   partition: string,
+  mediaMode: HarvestMediaMode,
   signal: AbortSignal | undefined,
 ): Promise<Lease> {
   return new Promise<Lease>((resolve, reject) => {
     const waiter: Waiter = {
       partition,
+      mediaMode,
       resolve: (slot) => {
         signal?.removeEventListener("abort", onAbort);
-        resolve(claimSlot(slot, source));
+        resolve(claimSlot(slot, source, mediaMode));
       },
     };
     const onAbort = (): void => {
@@ -230,40 +296,54 @@ function enqueueWaiter(
   });
 }
 
+function activePoolCount(): number {
+  let active = 0;
+  for (const slot of pool) {
+    if (slot.busy && !slot.win.isDestroyed()) active += 1;
+  }
+  return active;
+}
+
 export async function leaseWindow(
   source: Source,
   opts: LeaseOptions = {},
 ): Promise<Lease> {
   const partition = opts.partition ?? PARTITION;
+  const mediaMode: HarvestMediaMode = opts.mediaMode ?? "item";
   await loadBrowserAgent(partition);
   if (opts.reportActivity && sourcePausedUntil(source) > 0) {
     opts.reportActivity({ phase: "waiting" });
   }
   await acquire(source, { firstSync: opts.firstSync, signal: opts.signal });
-  if (busyBySource[source] >= PER_SOURCE_CAP[source]) {
-    return enqueueWaiter(source, partition, opts.signal);
+  const cap = effectivePoolCap();
+  if (
+    busyBySource[source] >= PER_SOURCE_CAP[source] ||
+    activePoolCount() >= cap
+  ) {
+    return enqueueWaiter(source, partition, mediaMode, opts.signal);
   }
   const idle =
     pool.find(
       (s) => !s.busy && !s.win.isDestroyed() && s.partition === partition,
     ) ?? pool.find((s) => !s.busy && !s.win.isDestroyed());
   if (idle) {
-    retargetSlot(idle, partition);
-    return claimSlot(idle, source);
+    retargetSlot(idle, partition, mediaMode);
+    return claimSlot(idle, source, mediaMode);
   }
-  if (pool.length < GLOBAL_POOL_CAP) {
-    const win = createHiddenWindow(partition);
+  if (pool.length < cap) {
+    const win = createHiddenWindow(partition, mediaMode);
     const slot: PoolSlot = {
       win,
       partition,
       busy: false,
       source: null,
+      blankTimer: null,
       evictTimer: null,
     };
     pool.push(slot);
-    return claimSlot(slot, source);
+    return claimSlot(slot, source, mediaMode);
   }
-  return enqueueWaiter(source, partition, opts.signal);
+  return enqueueWaiter(source, partition, mediaMode, opts.signal);
 }
 
 const connectWindows = new Set<BrowserWindow>();
@@ -274,9 +354,11 @@ export async function leaseProbeWindow(
   partition: string,
   pace: RequestPace,
 ): Promise<Lease> {
-  if (pace !== unpaced) return leaseWindow(source, { partition });
+  if (pace !== unpaced) {
+    return leaseWindow(source, { partition, mediaMode: "minimal" });
+  }
   await loadBrowserAgent(partition);
-  const win = createHiddenWindow(partition);
+  const win = createHiddenWindow(partition, "minimal");
   connectWindows.add(win);
   return {
     win,
@@ -291,7 +373,10 @@ function drainQueues(): void {
   let progress = true;
   while (progress) {
     progress = false;
+    const cap = effectivePoolCap();
+    if (activePoolCount() >= cap) return;
     for (let i = 0; i < SOURCES.length; i += 1) {
+      if (activePoolCount() >= cap) return;
       const source = SOURCES[(roundRobinCursor + i) % SOURCES.length];
       if (!source) continue;
       const queue = queueFor(source);
@@ -306,7 +391,7 @@ function drainQueues(): void {
         ) ?? pool.find((s) => !s.busy && !s.win.isDestroyed());
       if (!idle) return;
       queue.shift();
-      retargetSlot(idle, next.partition);
+      retargetSlot(idle, next.partition, next.mediaMode);
       next.resolve(idle);
       roundRobinCursor = (SOURCES.indexOf(source) + 1) % SOURCES.length;
       progress = true;
@@ -324,6 +409,7 @@ export function disposeHiddenWindow(): void {
     if (!slot.win.isDestroyed()) slot.win.destroy();
   }
   pool.length = 0;
+  windowMediaMode.clear();
   for (const source of SOURCES) {
     queueFor(source).length = 0;
     busyBySource[source] = 0;

@@ -83,6 +83,7 @@ function bindHost(
     thermal: ThermalState;
     onBattery: boolean;
     memoryPressure?: MachinePace["memoryPressure"];
+    ingestBusy?: boolean;
   }) => void,
 ): () => void {
   if (!("window" in globalThis) || !("pond" in window)) {
@@ -140,6 +141,7 @@ function listen(): () => void {
       onBattery: host.onBattery,
       thermal: host.thermal,
       memoryPressure: host.memoryPressure,
+      ingestBusy: host.ingestBusy,
       reliefAt,
     });
   });

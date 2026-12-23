@@ -135,6 +135,7 @@ export async function screenshotTweetDual(
     lease = await leaseWindow("twitter", {
       partition,
       signal: args.signal,
+      mediaMode: "screenshot",
     });
     const win = lease.win;
     detachAbort = watchAbort(win, args.signal);
@@ -249,6 +250,7 @@ export async function screenshotThreadsDual(
   const lease = await leaseWindow("threads", {
     partition,
     signal: args.signal,
+    mediaMode: "screenshot",
   });
   const detachAbort = watchAbort(lease.win, args.signal);
   let restoreEmulation: (() => Promise<void>) | null = null;

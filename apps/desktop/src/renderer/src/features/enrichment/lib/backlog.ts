@@ -3,7 +3,7 @@ export const ENRICHMENT_BATCH_SIZE = 8;
 /** A switch to another enricher recycles the inference worker once this many runs have used it, so one model family is resident at a time. */
 const RECYCLE_AT_SWITCH_AFTER_RUNS = 8;
 /** The worker never idles under a long backlog, so it is recycled after this many runs even inside one enricher; WASM memory only shrinks when the worker ends. */
-export const RECYCLE_AFTER_RUNS = 64;
+export const RECYCLE_AFTER_RUNS = 32;
 
 export interface BacklogItem {
   key: string;

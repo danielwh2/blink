@@ -62,8 +62,16 @@ export async function extractPageAssets(
     show: false,
     width: 1280,
     height: 800,
-    webPreferences: { sandbox: true, contextIsolation: true },
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      plugins: false,
+      webgl: false,
+      spellcheck: false,
+      autoplayPolicy: "document-user-activation-required",
+    },
   });
+  win.webContents.setAudioMuted(true);
   try {
     await win.loadURL(href, { extraHeaders: "pragma: no-cache\n" });
     const images = PageImagesSchema.parse(

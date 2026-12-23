@@ -199,7 +199,10 @@ async function harvestTwitterTimeline(
     openView?: string;
   } = {},
 ): Promise<BookmarksHarvestResult> {
-  const lease = await leaseWindow("twitter", { partition: opts.partition });
+  const lease = await leaseWindow("twitter", {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     const navOk = await navigateWithTimeout(lease.win, listUrl, NAV_TIMEOUT_MS);
     if (!navOk) return { ok: false, reason: "timeout" };

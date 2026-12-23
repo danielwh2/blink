@@ -1,7 +1,10 @@
 import { extname } from "node:path";
 import type { Prefs } from "@pond/schema/db";
 import log from "electron-log/main.js";
-import { MediaUnderstandInputSchema } from "../../../shared/query-contracts-system";
+import {
+  MediaUnderstandInputSchema,
+  NativeOcrInputSchema,
+} from "../../../shared/query-contracts-system";
 import {
   isAuxiliaryKind,
   isOriginalImageKind,
@@ -23,7 +26,11 @@ import {
   libraryMediaMetadata,
   readLibraryMedia,
 } from "../../core/storage/library-media-storage";
-import { resolvePickedSaveFilePath } from "../helpers";
+import {
+  recognizeImageTextNative,
+  visionOcrAvailable,
+} from "../../core/vision-ocr";
+import { resolvePickedSaveFilePath, resolvePondSavePath } from "../helpers";
 import { query } from "./params";
 import type { QueryHandlerMap } from "./params";
 
@@ -56,6 +63,9 @@ type MediaUnderstandingQueryDependencies = {
   listProviderModels: typeof listProviderModels;
   readLibraryMedia: typeof readLibraryMedia;
   resolvePickedSaveFilePath: typeof resolvePickedSaveFilePath;
+  resolvePondSavePath: typeof resolvePondSavePath;
+  visionOcrAvailable: typeof visionOcrAvailable;
+  recognizeImageTextNative: typeof recognizeImageTextNative;
   service: MediaUnderstanding;
 };
 
@@ -66,6 +76,9 @@ const defaultDependencies: MediaUnderstandingQueryDependencies = {
   listProviderModels,
   readLibraryMedia,
   resolvePickedSaveFilePath,
+  resolvePondSavePath,
+  visionOcrAvailable,
+  recognizeImageTextNative,
   service: createMediaUnderstanding(),
 };
 
@@ -219,6 +232,30 @@ export function createMediaUnderstandingQueries(
           });
           return { ok: false as const, reason: "internal_error" as const };
         }
+      },
+    ),
+
+    "saves.nativeOcr": query(
+      NativeOcrInputSchema,
+      async ({ saveId, imageUrl }) => {
+        if (!resolved.visionOcrAvailable()) {
+          return { ok: false as const, reason: "unavailable" as const };
+        }
+        const pondTarget = imageUrl
+          ? resolved.resolvePondSavePath(imageUrl)
+          : null;
+        let path: string;
+        if (pondTarget && pondTarget.saveId === saveId) {
+          path = pondTarget.path;
+        } else {
+          const picked = await resolved.resolvePickedSaveFilePath(
+            saveId,
+            pickMediaUnderstandingFile,
+          );
+          if (!picked.ok) return picked;
+          path = picked.path;
+        }
+        return resolved.recognizeImageTextNative(path);
       },
     ),
   } satisfies QueryHandlerMap;

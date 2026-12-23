@@ -44,6 +44,29 @@ export const MediaUnderstandInputSchema = z.strictObject({
 
 export type MediaUnderstandInput = z.infer<typeof MediaUnderstandInputSchema>;
 
+export const NativeOcrInputSchema = z.strictObject({
+  saveId: z.string().min(1),
+  imageUrl: z.string().min(1).optional(),
+});
+
+export type NativeOcrInput = z.infer<typeof NativeOcrInputSchema>;
+
+export type NativeOcrFailureReason =
+  | "unavailable"
+  | "not_found"
+  | "no_files"
+  | "out_of_range"
+  | "missing"
+  | "auxiliary_file"
+  | "unsafe_path"
+  | "unsupported_media"
+  | "timeout"
+  | "failed";
+
+export type NativeOcrResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: NativeOcrFailureReason };
+
 export type MediaUnderstandFailureReason =
   | "not_found"
   | "no_files"
@@ -241,6 +264,7 @@ export interface SystemQueryResults {
   "agent.mcpClients": { clients: Array<McpClientStatus> };
   "agent.openMcpInstall": OkResult;
   "saves.understandMedia": MediaUnderstandResult;
+  "saves.nativeOcr": NativeOcrResult;
   "saves.retrieve": { hits: Array<RetrievalHit>; saves: Array<RetrievalSave> };
   "sync.history": { runs: Array<SyncRun> };
   "sync.recent": { runs: Array<SyncRun> };

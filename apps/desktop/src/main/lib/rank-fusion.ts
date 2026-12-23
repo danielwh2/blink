@@ -1,12 +1,15 @@
-/** Fuses ranked id lists: each list adds `1 / (k + rank)` to an id, and ties break by id so the order is stable. */
+/** Fuses ranked id lists: each list adds `weight / (k + rank)` to an id, and ties break by id so the order is stable. */
 export function reciprocalRankFusion(
   rankedLists: Array<Array<string>>,
   k = 60,
+  weights?: ReadonlyArray<number>,
 ): Array<{ id: string; score: number }> {
   const scores = new Map<string, number>();
-  for (const list of rankedLists) {
+  for (const [listIndex, list] of rankedLists.entries()) {
+    const weight = weights?.[listIndex] ?? 1;
+    if (weight <= 0) continue;
     for (const [index, id] of [...new Set(list)].entries()) {
-      scores.set(id, (scores.get(id) ?? 0) + 1 / (k + index + 1));
+      scores.set(id, (scores.get(id) ?? 0) + weight / (k + index + 1));
     }
   }
   return [...scores]

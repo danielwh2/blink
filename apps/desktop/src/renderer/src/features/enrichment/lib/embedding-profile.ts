@@ -1,4 +1,4 @@
-export type EmbeddingProfile = "text-image" | "text-audio";
+export type EmbeddingProfile = "text-only" | "text-image" | "text-audio";
 
 export interface LoadedEmbeddingProfile {
   profile: EmbeddingProfile;
@@ -10,6 +10,14 @@ export interface EmbeddingProfileCache<T extends LoadedEmbeddingProfile> {
   dispose(): Promise<void>;
 }
 
+function satisfiesProfile(
+  loaded: EmbeddingProfile,
+  requested: EmbeddingProfile,
+): boolean {
+  if (requested === "text-only") return true;
+  return loaded !== "text-only";
+}
+
 export function createEmbeddingProfileCache<T extends LoadedEmbeddingProfile>(
   load: (profile: EmbeddingProfile) => Promise<T>,
 ): EmbeddingProfileCache<T> {
@@ -19,7 +27,12 @@ export function createEmbeddingProfileCache<T extends LoadedEmbeddingProfile>(
   return {
     use(profile, run) {
       const operation = transition.then(async () => {
-        /** One bundle holds both encoders and the shared text weights, so modality changes must not rebuild it. */
+        /** A text-only bundle skips vision/audio weights; upgrade in place if a media task arrives. */
+        if (loaded && !satisfiesProfile(loaded.profile, profile)) {
+          const previous = loaded;
+          loaded = null;
+          await previous.dispose();
+        }
         if (!loaded) {
           loaded = await load(profile);
         }

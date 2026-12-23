@@ -7,10 +7,14 @@ export interface SyncRefetchOptions {
   models: ReadonlyArray<SyncModelName>;
   /** Trailing delay that gathers a burst of actions into one refetch. */
   delayMs: number;
+  /** Longer delay used once sync actions arrive back-to-back, keeping single edits instant while cutting bulk-sync query storms. */
+  burstDelayMs?: number;
   run: () => Promise<void>;
   /** Defaults to the preload sync action stream. */
   subscribe?: (listener: (action: WireSyncAction) => void) => () => void;
 }
+
+const BURST_WINDOW_MS = 1000;
 
 /**
  * Main sends one sync action per changed row, so ingest and Sync emit many per second.
@@ -19,19 +23,22 @@ export interface SyncRefetchOptions {
  */
 export function onSyncRefetch(options: SyncRefetchOptions): () => void {
   const { models, delayMs, run } = options;
+  const burstDelayMs = options.burstDelayMs ?? delayMs;
   const subscribe =
     options.subscribe ?? ((listener) => window.pond.onSyncAction(listener));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let dirty = false;
   let stopped = false;
+  let lastFinishedAt = -Infinity;
 
-  const schedule = () => {
+  const schedule = (inBurst: boolean) => {
     if (stopped || timer) return;
+    const wait = inBurst ? burstDelayMs : delayMs;
     timer = setTimeout(() => {
       timer = undefined;
       void flush();
-    }, delayMs);
+    }, wait);
   };
 
   const flush = async () => {
@@ -47,7 +54,8 @@ export function onSyncRefetch(options: SyncRefetchOptions): () => void {
       /** Callers log their own failures; a failed refetch must not stop later ones. */
     } finally {
       running = false;
-      if (dirty) schedule();
+      lastFinishedAt = Date.now();
+      if (dirty) schedule(true);
     }
   };
 
@@ -57,7 +65,7 @@ export function onSyncRefetch(options: SyncRefetchOptions): () => void {
       dirty = true;
       return;
     }
-    schedule();
+    schedule(Date.now() - lastFinishedAt < BURST_WINDOW_MS);
   });
 
   return () => {

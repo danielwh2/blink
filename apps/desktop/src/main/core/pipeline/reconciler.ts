@@ -7,6 +7,7 @@ import type {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import log from "electron-log/main.js";
 import { z } from "zod";
+import type { ThermalState } from "../../../shared/machine-pace";
 import { getDb } from "../../db";
 import { labelWork } from "../../lib/main-thread-work";
 import { commitEvent, startTaskEvent, toErrorInfo } from "../../lib/wide-event";
@@ -23,7 +24,6 @@ import {
 import { loadManualPauses, noteSuccess } from "./rate-governor";
 import {
   LibrarySwitchInterrupt,
-  MAX_BACKGROUND_INFLIGHT,
   MAX_GLOBAL_INFLIGHT,
   MAX_INTERACTIVE_INFLIGHT,
   MAX_REQUESTS_PER_SOURCE,
@@ -67,6 +67,7 @@ import {
   maybeFinalizeSave,
   sweepSettledIngestingSaves,
 } from "./task-settlement";
+import { effectiveBackgroundBudget } from "./thermal-budget";
 import {
   releaseTrashedIngestSync,
   resumeTrashedIngestSync,
@@ -79,6 +80,7 @@ let started = false;
 let paused = false;
 let pausedBeforeSuspend = false;
 let suspended = false;
+let thermalState: ThermalState = "nominal";
 let pollTimer: NodeJS.Timeout | null = null;
 let kickPending = false;
 /** Overlapping ticks would claim against stale in-flight counts and leave the extra leases undispatched. */
@@ -187,6 +189,18 @@ export function resumeReconciler(): void {
   paused = false;
   log.info("[pond pipeline:reconciler] resumed");
   kickReconciler();
+}
+
+export function setPipelineThermalState(next: ThermalState): void {
+  if (thermalState === next) return;
+  const previous = thermalState;
+  thermalState = next;
+  if (
+    effectiveBackgroundBudget(next).backgroundCap >
+    effectiveBackgroundBudget(previous).backgroundCap
+  ) {
+    kickReconciler();
+  }
 }
 
 export async function suspendReconciler(): Promise<void> {
@@ -467,42 +481,49 @@ async function claimAndDispatch(): Promise<void> {
   }
   const globalRoom = MAX_GLOBAL_INFLIGHT - inflightGlobal;
   if (globalRoom <= 0) return;
-  const availableByOp = z
-    .record(z.enum(OPS), z.number())
-    .parse(
-      Object.fromEntries(
-        OPS.map((op) => [
-          op,
-          Math.max(0, PER_OP_CONCURRENCY[op] - inflightByOp[op]),
-        ]),
-      ),
-    );
+  const thermalBudget = effectiveBackgroundBudget(thermalState);
+  const availableInteractive = Math.max(
+    0,
+    MAX_INTERACTIVE_INFLIGHT - inflightInteractive,
+  );
+  const availableBackground = Math.max(
+    0,
+    thermalBudget.backgroundCap - (inflightGlobal - inflightInteractive),
+  );
+  const availableByOp = z.record(z.enum(OPS), z.number()).parse(
+    Object.fromEntries(
+      OPS.map((op) => {
+        const cap =
+          availableInteractive > 0
+            ? PER_OP_CONCURRENCY[op]
+            : thermalBudget.opCap(op);
+        return [op, Math.max(0, cap - inflightByOp[op])];
+      }),
+    ),
+  );
   const due = await claimDueTasks({
     owner: LEASE_OWNER,
     limit: globalRoom,
-    availableInteractive: Math.max(
-      0,
-      MAX_INTERACTIVE_INFLIGHT - inflightInteractive,
-    ),
-    availableBackground: Math.max(
-      0,
-      MAX_BACKGROUND_INFLIGHT - (inflightGlobal - inflightInteractive),
-    ),
+    availableInteractive,
+    availableBackground,
     availableByOp,
     requestRoom,
     busySaveIds: savesWithRunningIngest(),
   });
   if (due.length === 0) return;
   for (const task of due) {
+    const interactive = isInteractiveTask(task);
     if (
       !canDispatchTask({
-        interactive: isInteractiveTask(task),
+        interactive,
         paused,
         inflightGlobal,
         inflightInteractive,
         inflightForOp: inflightByOp[task.op],
-        opCap: PER_OP_CONCURRENCY[task.op],
-        backgroundCap: MAX_BACKGROUND_INFLIGHT,
+        opCap: interactive
+          ? PER_OP_CONCURRENCY[task.op]
+          : thermalBudget.opCap(task.op),
+        backgroundCap: thermalBudget.backgroundCap,
         interactiveCap: MAX_INTERACTIVE_INFLIGHT,
       })
     ) {

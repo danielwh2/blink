@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants as osConstants, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import log from "electron-log/main.js";
 import { binariesAvailable } from "../core/refresh/binaries";
@@ -129,6 +129,8 @@ export async function extractSampledFrames(
       join(outputDir ?? "", `frame-${index}.jpg`),
     );
     const inputArgs = timestamps.flatMap((timestamp) => [
+      "-threads",
+      "2",
       "-ss",
       String(timestamp),
       "-i",
@@ -232,6 +234,8 @@ function jpegArgv(
     "-loglevel",
     "error",
     "-y",
+    "-threads",
+    "2",
     ...head,
     "-frames:v",
     "1",
@@ -386,6 +390,15 @@ export async function sampleGrayFrames(
   return frames;
 }
 
+function lowerChildPriority(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    setPriority(pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {
+    /** Best-effort priority hint so background ffmpeg stays off foreground cores. */
+  }
+}
+
 function runCapturingStdout(
   bin: string,
   argv: Array<string>,
@@ -397,6 +410,7 @@ function runCapturingStdout(
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    lowerChildPriority(child.pid);
     const chunks: Array<Buffer> = [];
     let bytes = 0;
     let stderr = "";
@@ -478,6 +492,7 @@ function runWithTimeout(
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
     });
+    lowerChildPriority(child.pid);
     let stderr = "";
     let settled = false;
 

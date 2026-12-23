@@ -11,5 +11,7 @@ describe("loadSharp", () => {
       files: { max: 0 },
       items: { max: 50 },
     });
+    expect(first.concurrency()).toBeGreaterThanOrEqual(1);
+    expect(first.concurrency()).toBeLessThanOrEqual(2);
   });
 });

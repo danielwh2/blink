@@ -5,8 +5,19 @@ import { MachinePaceWireSchema } from "../../shared/machine-pace";
 import type { MachinePaceWire } from "../../shared/machine-pace";
 import { safeHandle } from "../ipc/helpers";
 import { broadcast } from "../lib/broadcast";
+import { setPipelineThermalState } from "./pipeline/reconciler";
+import {
+  onRunningIngestChange,
+  runningIngestCount,
+} from "./pipeline/running-ingest";
+import { activeSyncCount, onActiveSyncChange } from "./sync/sync-status";
+
+/** Keep WebGPU/WASM enrichment paused briefly after the last sync/ingest task finishes so back-to-back waves don't thrash models. */
+const INGEST_SETTLE_MS = 3000;
 
 let memoryPressure: "normal" | "warning" | "critical" = "normal";
+let ingestBusy = false;
+let ingestSettleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function readPace(): MachinePaceWire {
   const parsed = MachinePaceWireSchema.safeParse({
@@ -16,13 +27,18 @@ function readPace(): MachinePaceWire {
         : "unknown",
     onBattery: powerMonitor.isOnBatteryPower(),
     memoryPressure,
+    ingestBusy,
   });
   return parsed.success
     ? parsed.data
     : { thermal: "unknown", onBattery: false };
 }
 
-const publish = (): void => broadcast(IPC.machinePaceChanged, readPace());
+const publish = (): void => {
+  const pace = readPace();
+  setPipelineThermalState(pace.thermal);
+  broadcast(IPC.machinePaceChanged, pace);
+};
 
 const update = (next: typeof memoryPressure): void => {
   if (memoryPressure === next) {
@@ -30,6 +46,31 @@ const update = (next: typeof memoryPressure): void => {
   }
   memoryPressure = next;
   publish();
+};
+
+const currentBusyCount = (): number => runningIngestCount() + activeSyncCount();
+
+const updateIngestBusy = (): void => {
+  if (currentBusyCount() > 0) {
+    if (ingestSettleTimer) {
+      clearTimeout(ingestSettleTimer);
+      ingestSettleTimer = null;
+    }
+    if (!ingestBusy) {
+      ingestBusy = true;
+      publish();
+    }
+    return;
+  }
+  if (!ingestBusy || ingestSettleTimer) return;
+  ingestSettleTimer = setTimeout(() => {
+    ingestSettleTimer = null;
+    if (currentBusyCount() === 0 && ingestBusy) {
+      ingestBusy = false;
+      publish();
+    }
+  }, INGEST_SETTLE_MS);
+  ingestSettleTimer.unref();
 };
 
 const updatePressure = (): void => {
@@ -57,10 +98,19 @@ const updatePressure = (): void => {
 /** macOS thermal state is main-process only. The renderer uses it to stop inference and decorative motion. */
 export function startMachinePace(): void {
   safeHandle(IPC.machinePace, () => readPace());
+  setPipelineThermalState(readPace().thermal);
+  updateIngestBusy();
+  const stopIngest = onRunningIngestChange(updateIngestBusy);
+  const stopSync = onActiveSyncChange(updateIngestBusy);
   updatePressure();
   const timer = setInterval(updatePressure, 5000);
   timer.unref();
-  process.once("exit", () => clearInterval(timer));
+  process.once("exit", () => {
+    clearInterval(timer);
+    if (ingestSettleTimer) clearTimeout(ingestSettleTimer);
+    stopIngest();
+    stopSync();
+  });
   powerMonitor.on("on-battery", publish);
   powerMonitor.on("on-ac", publish);
   if (process.platform === "darwin") {

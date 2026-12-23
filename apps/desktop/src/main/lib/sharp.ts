@@ -1,6 +1,13 @@
+import { cpus } from "node:os";
 import type Sharp from "sharp";
 
 let loading: Promise<typeof Sharp> | null = null;
+
+/** Cap libvips worker threads per process so Main + queue workers don't oversubscribe CPU cores during bulk sync. */
+const SHARP_CONCURRENCY = Math.min(
+  2,
+  Math.max(1, Math.floor(cpus().length / 4)),
+);
 
 /**
  * Loads libvips on first use rather than at launch. Its defaults keep 50 MB of
@@ -9,6 +16,7 @@ let loading: Promise<typeof Sharp> | null = null;
 export function loadSharp(): Promise<typeof Sharp> {
   loading ??= import("sharp").then(({ default: sharp }) => {
     sharp.cache({ memory: 16, files: 0, items: 50 });
+    sharp.concurrency(SHARP_CONCURRENCY);
     return sharp;
   });
   return loading;

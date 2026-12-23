@@ -155,4 +155,31 @@ describe("onSyncRefetch", () => {
     expect(run.calls).toBe(0);
     expect(stream.size).toBe(0);
   });
+
+  it("backs off to burstDelayMs during sustained sync bursts and resets after idle", async () => {
+    const stream = syncStream();
+    const run = counter();
+    onSyncRefetch({
+      models: ["save"],
+      delayMs: 100,
+      burstDelayMs: 750,
+      run,
+      subscribe: stream.subscribe,
+    });
+
+    stream.emit("save");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(run.calls).toBe(1);
+
+    stream.emit("save");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(run.calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(550);
+    expect(run.calls).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    stream.emit("save");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(run.calls).toBe(3);
+  });
 });

@@ -10,6 +10,7 @@ import { usePrefs } from "@/shared/state/prefs";
 
 const LIMIT = 500;
 const SCOPE_CAP = 10_000;
+const SEMANTIC_DEBOUNCE_MS = 150;
 
 function visualInput(probe: VisualProbe) {
   return probe.kind === "saveId"
@@ -23,8 +24,8 @@ function visualInput(probe: VisualProbe) {
 
 /**
  * Retrieval depends on which Saves are in scope, not on their contents, so it runs again only
- * when that ID list changes. Ranked IDs map to current rows at render, so an edit to a ranked
- * Save still shows without another retrieval.
+ * when that ID list changes (and skips tracking per-row IDs when `libraryQuery` scopes on main).
+ * Ranked IDs map to current rows at render, so an edit to a ranked Save still shows without another retrieval.
  */
 export function useRetrievalOverlay(
   saves: ReadonlyArray<Save>,
@@ -37,8 +38,9 @@ export function useRetrievalOverlay(
   const visual = ai?.enableClip === true ? visualProbe : null;
   const active = Boolean(semantic || visual);
   const scopeKey = useMemo(
-    () => (active ? saves.map((save) => save.id).join("\n") : ""),
-    [active, saves],
+    () =>
+      active && !libraryQuery ? saves.map((save) => save.id).join("\n") : "",
+    [active, libraryQuery, saves],
   );
   const [rankedIds, setRankedIds] = useState<Array<string> | null>(null);
   const [inputs, setInputs] = useState({
@@ -64,7 +66,7 @@ export function useRetrievalOverlay(
     }
     const scoped = scopeKey ? scopeKey.split("\n").slice(0, SCOPE_CAP) : [];
     let cancelled = false;
-    void (async () => {
+    const run = async () => {
       try {
         const ids = await retrieveSaveIds({
           query: semantic ?? undefined,
@@ -82,9 +84,16 @@ export function useRetrievalOverlay(
           log.warn("[pond overlay] retrieval failed", error);
         }
       }
-    })();
+    };
+    const timer = setTimeout(
+      () => {
+        void run();
+      },
+      semantic && !visual ? SEMANTIC_DEBOUNCE_MS : 0,
+    );
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [semantic, visual, scopeKey, libraryQuery]);
 

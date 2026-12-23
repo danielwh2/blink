@@ -299,7 +299,10 @@ export async function harvestSourceList(
   if (!target) {
     return { ok: false, reason: "no_match" };
   }
-  const lease = await leaseWindow(source, { partition: opts.partition });
+  const lease = await leaseWindow(source, {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     const navOk = await navigateWithTimeout(lease.win, target, NAV_TIMEOUT_MS);
     if (!navOk) {
@@ -933,7 +936,10 @@ export async function harvestInstagramLikedList(
   if (sourcePausedUntil("instagram") > 0) {
     return { ok: false, reason: "rate_limited" };
   }
-  const lease = await leaseWindow("instagram", { partition: opts.partition });
+  const lease = await leaseWindow("instagram", {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     const navOk = await navigateWithTimeout(
       lease.win,
@@ -1016,7 +1022,10 @@ async function harvestYoutubePlaylist(
   args: ListHarvestArgs,
   opts: { partition?: string } = {},
 ): Promise<ListHarvestResult> {
-  const lease = await leaseWindow("youtube", { partition: opts.partition });
+  const lease = await leaseWindow("youtube", {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     const navOk = await navigateWithTimeout(
       lease.win,

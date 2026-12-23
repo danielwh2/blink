@@ -22,7 +22,10 @@ export async function runOnSourcePage(
   expression: string,
   opts: { partition: string; timeoutMs?: number },
 ): Promise<PageRunResult> {
-  const lease = await leaseWindow(source, { partition: opts.partition });
+  const lease = await leaseWindow(source, {
+    partition: opts.partition,
+    mediaMode: "minimal",
+  });
   try {
     if (!(await navigateWithTimeout(lease.win, url, NAV_TIMEOUT_MS))) {
       return { ok: false, reason: "timeout" };

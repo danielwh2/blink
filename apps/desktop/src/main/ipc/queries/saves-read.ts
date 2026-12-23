@@ -32,9 +32,12 @@ import {
   embeddingInputFingerprint,
   readEmbeddingInputSave,
 } from "../../core/embedding-input";
-import { compileKeywordWhere } from "../../core/keyword-query";
+import { compileKeywordWhere, toFtsMatchQuery } from "../../core/keyword-query";
 import { librarySortColumn } from "../../core/library-query";
-import { libraryRetrievalInput } from "../../core/library-retrieval";
+import {
+  libraryRetrievalInput,
+  SAVES_FTS_BM25,
+} from "../../core/library-retrieval";
 import { getPrefs } from "../../core/prefs";
 import { pickOlderSave } from "../../core/rediscover";
 import { querySidebarCounts } from "../../core/sidebar-counts";
@@ -137,6 +140,78 @@ const LibraryPageParams = LibraryQueryParams.extend({
   limit: z.number().int().min(1).optional(),
 });
 const FileParams = z.object({ id: StringParam, fileIndex: FileIndexParam });
+
+export function searchSavesFts(
+  db: Db,
+  params: {
+    q: string;
+    limit?: number | null;
+    deletedOnly?: boolean;
+    mode?: "all" | "any";
+  },
+) {
+  const q = params.q.trim();
+  const ids: Array<string> = [];
+  const scores: Record<string, number> = {};
+  if (!q) return { ids, scores };
+  const limit = Math.min(Math.max(1, params.limit || 10_000), 10_000);
+  const mode = params.mode ?? "all";
+  const deletedClause = params.deletedOnly
+    ? isNotNull(saves.deletedAt)
+    : isNull(saves.deletedAt);
+
+  let ftsMatch: string | null;
+  try {
+    ftsMatch = toFtsMatchQuery(q, mode);
+  } catch {
+    ftsMatch = null;
+  }
+
+  const seen = new Set<string>();
+
+  let minFtsScore = Infinity;
+  if (ftsMatch) {
+    const ftsRows = db
+      .select({ id: saves.id, rank: SAVES_FTS_BM25 })
+      .from(sql`saves_fts`)
+      .innerJoin(saves, sql`${saves.id} = saves_fts.id`)
+      .where(and(deletedClause, sql`saves_fts match ${ftsMatch}`))
+      .orderBy(SAVES_FTS_BM25, desc(saves.savedAt), desc(saves.id))
+      .limit(limit)
+      .all();
+    for (const row of ftsRows) {
+      seen.add(row.id);
+      ids.push(row.id);
+      /** FTS5 bm25 returns negative numbers where more negative means a stronger match. */
+      const score = row.rank < 0 ? -row.rank : 0;
+      scores[row.id] = score;
+      if (score > 0 && score < minFtsScore) minFtsScore = score;
+    }
+  }
+
+  if (ids.length < limit) {
+    const keywordWhere = compileKeywordWhere(q, mode);
+    if (keywordWhere) {
+      const fallbackRows = db
+        .select({ id: saves.id })
+        .from(saves)
+        .where(and(deletedClause, keywordWhere))
+        .orderBy(desc(saves.savedAt), desc(saves.id))
+        .limit(limit)
+        .all();
+      const floor = Number.isFinite(minFtsScore) ? minFtsScore * 0.5 : 1;
+      for (const row of fallbackRows) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        ids.push(row.id);
+        scores[row.id] = floor;
+        if (ids.length >= limit) break;
+      }
+    }
+  }
+
+  return { ids, scores };
+}
 
 export const savesReadQueries = {
   "saves.sidebarCounts": query(
@@ -277,28 +352,7 @@ export const savesReadQueries = {
       deletedOnly: FlagParam,
       mode: z.enum(["all", "any"]).catch("all"),
     }),
-    async (params) => {
-      const q = params.q.trim();
-      if (!q) return { ids: [], scores: {} };
-      const limit = Math.min(Math.max(1, params.limit || 10_000), 10_000);
-      const db = await getDb();
-      const rows = await db
-        .select({ id: saves.id })
-        .from(saves)
-        .where(
-          and(
-            params.deletedOnly
-              ? isNotNull(saves.deletedAt)
-              : isNull(saves.deletedAt),
-            compileKeywordWhere(q, params.mode),
-          ),
-        )
-        .orderBy(desc(saves.savedAt), desc(saves.id))
-        .limit(limit);
-      const ids = rows.map((row) => row.id);
-      const scores = Object.fromEntries(ids.map((id) => [id, 1]));
-      return { ids, scores };
-    },
+    async (params) => searchSavesFts(await getDb(), params),
   ),
 
   "saves.retrieve": query(

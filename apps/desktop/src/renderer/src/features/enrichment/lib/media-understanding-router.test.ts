@@ -168,4 +168,44 @@ describe("media-understanding router", () => {
       "ollama/gemma4:e2b:ocr:v1",
     );
   });
+
+  it("prefers native macOS Vision OCR over Florence when available, and falls back when unavailable", async () => {
+    let nativeCalls = 0;
+    const deps = {
+      florenceModelVersion: () => "florence:v2",
+      runFlorence: async () => "Florence OCR",
+      nativeOcr: async () => {
+        nativeCalls += 1;
+        if (nativeCalls === 1) {
+          return { ok: true as const, text: "Apple Vision OCR" };
+        }
+        return { ok: false as const, reason: "unavailable" as const };
+      },
+    };
+    const runFlorence = vi.spyOn(deps, "runFlorence");
+    const router = createMediaUnderstandingRouter(deps);
+
+    await expect(
+      router.run({
+        saveId: "save-1",
+        imageUrl: "pond://save-1/image.png",
+        task: "ocr",
+        prefs: ai("florence"),
+      }),
+    ).resolves.toEqual({ text: "Apple Vision OCR", model: "florence:v2" });
+    expect(runFlorence).not.toHaveBeenCalled();
+
+    await expect(
+      router.run({
+        saveId: "save-2",
+        imageUrl: "pond://save-2/image.png",
+        task: "ocr",
+        prefs: ai("florence"),
+      }),
+    ).resolves.toEqual({ text: "Florence OCR", model: "florence:v2" });
+    expect(runFlorence).toHaveBeenCalledExactlyOnceWith(
+      "ocr",
+      "pond://save-2/image.png",
+    );
+  });
 });

@@ -1,7 +1,7 @@
 {
   "name": "@pond/desktop",
   "productName": "Pond",
-  "version": "2.12.5",
+  "version": "2.12.6-perf.2",
   "private": true,
   "type": "module",
   "description": "Pond desktop app: local-first archive with a menu-bar tray, local SQLite index and filesystem library.",
@@ -32,6 +32,7 @@
     "build:icon-style": "node ./scripts/build-icon-style.mjs",
     "build:haptics": "node ./scripts/build-haptics.mjs",
     "build:note-lock": "node ./scripts/build-note-lock.mjs",
+    "build:vision-ocr": "node ./scripts/build-vision-ocr.mjs",
     "build:dock-tile": "node ./scripts/build-dock-tile.mjs",
     "export:tint-icons": "node ./scripts/export-tint-icons.mjs",
     "build:share-extension": "node ./scripts/build-share-extension.mjs",

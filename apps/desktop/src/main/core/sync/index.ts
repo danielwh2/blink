@@ -34,7 +34,13 @@ import { isImportPending } from "./import-scope";
 import { LIST_HARVEST_SOURCES, syncListSource } from "./run-list";
 import { syncThreads } from "./run-threads";
 import { syncTwitter } from "./run-twitter";
-import { cancelSync, emit, inFlight, skipsPausedSource } from "./sync-status";
+import {
+  cancelSync,
+  emit,
+  inFlight,
+  notifyActiveSyncChange,
+  skipsPausedSource,
+} from "./sync-status";
 import type { SyncTrigger } from "./sync-status";
 import { listWatches } from "./watches";
 
@@ -300,6 +306,7 @@ export async function syncAccount(
     watchdog,
     source,
   });
+  notifyActiveSyncChange();
   const ev: SyncRunEvent = startSyncEvent({
     source,
     accountId,
@@ -387,6 +394,7 @@ export async function syncAccount(
       if (rest !== undefined) settled.continuation = rest;
     }
     inFlight.delete(accountId);
+    notifyActiveSyncChange();
     await patchAccountSync(accountId, settled).catch((cause: unknown) =>
       log.warn("[pond sync] failed to clear runningSince", accountId, cause),
     );
